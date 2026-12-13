@@ -1,5 +1,7 @@
 # Arbitrary-length transforms · 2026-12-13
 
+These measurements predate the [shorter Bluestein convolutions](padding.md). Use the recorded revision below to reproduce the original padding and timing comparisons.
+
 Measured with [general.d](general.d) against native implementation `1825129` on the [0.1.0 study machine and toolchains](README.md). Windows and Ubuntu LDC 1.43.0 and DMD 2.114.0 passed DUB tests and DIP1000. Optimized LDC tests passed on both, and Ubuntu AddressSanitizer passed with leak detection disabled.
 
 ## Results

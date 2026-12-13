@@ -14,8 +14,10 @@
 
 9. Use a dedicated GeneralRealPlan for repeated real transforms so GeneralPlan keeps its complex storage contract. Half-length packing improved even mixed-radix and Bluestein cases in the [real comparison](../benchmarks/general.md#packed-real-follow-up). Keep the full path for odd lengths. Scale large pairs before addition to avoid overflowing a representable average.
 
+10. Shorten Bluestein convolutions using endpoint sharing and one optional radix-three stage. The [padding study](../benchmarks/padding.md) showed lower warm medians at every tested size where padding shrank. A general smooth convolution would require a second scratch array with the current mixed-radix engine. Defer other radices.
+
 ## Release scope and roadmap
 
 - **0.1.0 local tag**. Includes source, tests, examples, license and native documentation for contiguous power-of-two float/double complex and real transforms. Support the convenience calls and native plans. Mark the backend protocol and unordered operations provisional. Keep the local comparison sources and all third-party checkouts out of a published artifact pending the [licensing review](licensing.md).
-- **Next investigations**. Measure full radix-four and tiled layouts on other machines, add more platform CI, and evaluate a supplied plan-storage constructor only with a safe lifetime model. Investigate reducing convolution padding. Benchmark an optional Mir gather adapter before committing to public stride semantics. Consider batch and multidimensional APIs after the one-dimensional workspace contract settles.
+- **Next investigations**. Measure full radix-four and tiled layouts on other machines, add more platform CI, and evaluate a supplied plan-storage constructor only with a safe lifetime model. Benchmark an optional Mir gather adapter before committing to public stride semantics. Consider batch and multidimensional APIs after the one-dimensional workspace contract settles.
 - **Maintainer decisions**. Choose the publication name and repository, decide whether to stabilize the backend protocol and whether to distribute any backend or linked comparison. No system installation or downstream dependency change is needed. Retain the earlier draft messages as historical records, not as existing dfft commits.

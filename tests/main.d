@@ -49,7 +49,7 @@ private Wide direct(T)(const(Complex!T)[] x, size_t k, bool inverse) @safe
     auto sum = Wide(0, 0);
     foreach (j, z; x)
     {
-        const angle = (inverse ? 2 : -2) * PI * ((j*k) % x.length) / x.length;
+        const angle = (inverse ? 2 : -2) * PI * ((ulong(j)*k) % x.length) / x.length;
         sum += Wide(z.re, z.im) * Wide(cos(angle), sin(angle));
     }
     return inverse ? sum / x.length : sum;
@@ -257,7 +257,7 @@ private void generalCases(T)() @safe
 {
     alias Z = Complex!T;
     auto scratch = new Z[50_000];
-    foreach (n; [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 18, 21, 25, 27, 30,
+    foreach (n; [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 21, 23, 25, 26, 27, 30,
                  32, 45, 49, 64, 75, 81, 97, 121, 125, 150, 225, 240, 257, 1000,
                  1023, 194, 196, 3000, 8186, 8191, 8192, 10007, 3])
     {
@@ -333,7 +333,40 @@ private void generalCases(T)() @safe
     foreach (i, v; y) assert(abs(v + 0.4 * sin(4 * PI * i / 5)) < 1e-14);
     assert(GeneralPlan!double(16).scratchLength == 0);
     assert(GeneralPlan!double(15).scratchLength == 15);
-    assert(GeneralPlan!double(17).scratchLength == 64);
+    assert(GeneralPlan!double(17).scratchLength == 32);
+}
+
+// The chirp for +(n-1) and -(n-1) shares one slot at the shortest
+// embedding. Probe both extremes, including the adjacent larger sizes
+// where sharing any further offsets would corrupt the result.
+@safe unittest
+{
+    import std.meta : AliasSeq;
+    static foreach (T; AliasSeq!(float, double))
+    {{
+        alias Z = Complex!T;
+        foreach (pair; [[33, 64], [34, 96], [49, 96], [51, 128],
+                       [65, 128], [66, 192], [97, 192], [98, 256],
+                       [769, 1536], [770, 2048], [65537, 131072]])
+        {
+            const n = pair[0];
+            auto plan = GeneralPlan!T(n);
+            assert(plan.scratchLength == pair[1]);
+            auto scratch = new Z[plan.scratchLength + 1];
+            scratch[$-1] = Z(2, 3);
+            auto x = new Z[n];
+            x[] = Z(0, 0);
+            x[0] = Z(1, 2);
+            x[$-1] = Z(-3, 1);
+            auto saved = x.dup;
+            plan.forward(x, scratch[0 .. $-1]);
+            foreach (k; [0, 1, n/2, n-2, n-1])
+                assert(abs(Wide(x[k].re, x[k].im) - direct(saved, k, false)) < 128*T.epsilon);
+            plan.inverse(x, scratch);
+            foreach (i, z; x) assert(abs(z - saved[i]) < 128*T.epsilon);
+            assert(scratch[$-1] == Z(2, 3));
+        }
+    }}
 }
 
 // A length-4093 impulse needs an 8192-point convolution. Its unscaled
@@ -370,10 +403,10 @@ private void generalCases(T)() @safe
         auto plan = GeneralPlan!double(7);
         Sample[23] x;
         double[7] y;
-        assertThrown!AssertError(plan.forward(x[0 .. 7], x[7 .. 22]));
+        assertThrown!AssertError(plan.forward(x[0 .. 7], x[7 .. 6 + plan.scratchLength]));
         assertThrown!AssertError(plan.inverse(x[0 .. 7], x[6 .. 22]));
         assertThrown!AssertError(plan.forwardReal(y[], x[0 .. 4], x[]));
-        assertThrown!AssertError(plan.inverseReal(x[0 .. 4], y[], x[4 .. $]));
+        assertThrown!AssertError(plan.inverseReal(x[0 .. 4], y[], x[4 .. 3 + plan.realScratchLength]));
     }
 }
 
@@ -386,8 +419,8 @@ private void generalCases(T)() @safe
     assert(Plan(8).forwardScratchLength == 0);
     assert(Plan(6).forwardScratchLength == 3);
     assert(Plan(6).scratchLength == 6);
-    assert(Plan(14).forwardScratchLength == 16);
-    assert(Plan(14).scratchLength == 23);
+    assert(Plan(14).forwardScratchLength == 12);
+    assert(Plan(14).scratchLength == 19);
 
     // Arbitrary bins, including ignored imaginary DC and Nyquist.
     foreach (n; [6, 10, 12, 14, 28, 30, 98])
@@ -442,8 +475,8 @@ private void generalCases(T)() @safe
         double[14] x;
         Sample[8] bins;
         Sample[23] scratch;
-        assertThrown!AssertError(p.forward(x[], bins[], scratch[0 .. 15]));
-        assertThrown!AssertError(p.inverse(bins[], x[], scratch[0 .. 22]));
+        assertThrown!AssertError(p.forward(x[], bins[], scratch[0 .. p.forwardScratchLength-1]));
+        assertThrown!AssertError(p.inverse(bins[], x[], scratch[0 .. p.scratchLength-1]));
         assertThrown!AssertError(p.forward(x[], scratch[0 .. 8], scratch[]));
         assertThrown!AssertError(p.inverse(scratch[0 .. 8], x[], scratch[]));
     }

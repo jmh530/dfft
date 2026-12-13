@@ -52,7 +52,11 @@ The one-off functions dispatch automatically. The original fixed-storage plans k
 | Other products of 2, 3 and 5 | Mixed-radix DIT | n | n |
 | Any remaining factor | Bluestein | n + m + m/2 | m |
 
-Here m is the smallest power of two ≥ 2n−1. Real operations add n complex scratch values for Hermitian expansion or promotion to complex input. Only DC and an even-length Nyquist bin are necessarily real. Use `RealPlan` at powers of two for tighter memory bounds. Passing a longer scratch slice is allowed. Its contents need no initialization. All arrays passed to one operation must be disjoint.
+Here m is the smallest length of the form 2ᵏ or 3·2ᵏ at least 2n−2. For output indices 0 through n−1 the required kernel offsets span −(n−1) through n−1. At m = 2n−2 only the endpoints coincide modulo m. Both need exactly the same chirp because their squares agree. Store that value once at the shared index without doubling it. This reduction relies on the symmetry of the Bluestein kernel and does not apply to arbitrary linear convolution.
+
+For m = 3p an outer three-point DIF stage separates bins by their residue modulo three. Three p-point radix-two transforms then leave their bins in reversed bit order. The kernel and data use the same permutation, so the inverse DIT can consume their product directly. The three blocks share p/2 complex roots, with p additional rotations for the outer stage, preserving the m/2 table budget. Using the general mixed-radix transform here would need another m-element scratch array. See the [padding comparison](../benchmarks/padding.md).
+
+Real operations on GeneralPlan add n complex scratch values for Hermitian expansion or promotion to complex input. Only DC and an even-length Nyquist bin are necessarily real. Use `RealPlan` at powers of two for tighter memory bounds. Passing a longer scratch slice is allowed. Its contents need no initialization. All arrays passed to one operation must be disjoint.
 
 For real-only workloads, `GeneralRealPlan` uses the same complex algorithm selection at half the length for even n. With h = n/2 and S(h) the complex scratch size above, the forward pass needs S(h) scratch values and the inverse needs h + S(h). The plan stores the h-point tables plus floor(n/4) recombination factors. For odd n it delegates to the existing full-length real operations. Keeping the dedicated plan separate avoids charging complex callers for extra tables. Ordinary one-off real calls select the packed implementation for every even length.
 

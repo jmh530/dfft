@@ -493,6 +493,7 @@ struct GeneralPlan(T)
     private Radix2!T radix;
     private Z[] roots; // Mixed-radix roots or Bluestein chirp.
     private Z[] kernel; // Pretransformed convolution kernel.
+    private Z[] turns; // Outer stage for a convolution of length 3 * 2^k.
     @disable this();
 
     private static bool smooth(size_t length) @safe pure nothrow @nogc
@@ -502,17 +503,15 @@ struct GeneralPlan(T)
         return length == 1;
     }
 
-    // Return the convolution size, or zero if its next power of two
-    // would exceed the space left after reserving n real-transform pairs.
+    // The two extreme offsets ±(n-1) need the same chirp value, so
+    // they may share a slot. No other offsets collide at length 2n-2.
     private static size_t padding(size_t length) @safe pure nothrow @nogc
     {
+        const required = 2 * (length - 1);
         size_t m = 1;
-        while (m < 2 * length - 1)
-        {
-            if (m > (size_t.max / Z.sizeof - length) / 2) return 0;
-            m *= 2;
-        }
-        return m;
+        while (m < required) m *= 2;
+        if (required <= 3 * (m / 4)) m = 3 * (m / 4);
+        return m <= size_t.max / Z.sizeof - length ? m : 0;
     }
 
     /++ Params:
@@ -554,7 +553,13 @@ struct GeneralPlan(T)
         // Accumulate i² mod 2n by odd differences, avoiding i*i overflow
         // and the loss of low phase bits in trigonometric reduction.
         const m = padding(n);
-        radix = Radix2!T(m);
+        if (m % 3 == 0)
+        {
+            turns = new Z[m / 3];
+            foreach (i, ref w; turns) w = phase!T(i, m);
+            radix = Radix2!T(m / 3);
+        }
+        else radix = Radix2!T(m);
         kernel = new Z[m];
         kernel[] = Z(0, 0);
         size_t square;
@@ -566,12 +571,52 @@ struct GeneralPlan(T)
             square += 2*i + 1;
             if (square >= 2*n) square -= 2*n;
         }
-        radix.unordered!false(kernel);
-        // Fold the convolution's power-of-two normalization into the
+        convolutionFft!false(kernel);
+        // Fold the convolution's normalization into the
         // cached filter. Delaying it until after the inverse can overflow
         // even for an isolated impulse with representable output bins.
         const scale = T(1) / cast(T)m;
         foreach (ref z; kernel) z *= scale;
+    }
+
+    // A radix-three DIF stage puts bins 3k, 3k+1 and 3k+2 into
+    // separate blocks. The inverse DIT consumes the same permutation.
+    private void convolutionFft(bool inverse)(scope Z[] x) const @safe pure nothrow @nogc
+    {
+        const p = turns.length;
+        if (!p) return radix.unordered!inverse(x);
+        static if (inverse)
+            foreach (j; 0 .. 3) radix.unordered!true(x[j*p .. (j+1)*p]);
+
+        import std.math : sqrt;
+        enum sine = cast(T)(sqrt(3.0) / 2);
+        foreach (i, w; turns)
+        {
+            const a = x[i];
+            auto b = x[i+p], c = x[i+2*p];
+            const w2 = w * w;
+            static if (inverse)
+            {
+                b *= conj(w);
+                c *= conj(w2);
+            }
+            const sum = b + c, diff = b - c;
+            const center = a - T(0.5) * sum;
+            const turn = Z(diff.im, -diff.re) * sine;
+            x[i] = a + sum;
+            static if (inverse)
+            {
+                x[i+p] = center - turn;
+                x[i+2*p] = center + turn;
+            }
+            else
+            {
+                x[i+p] = (center + turn) * w;
+                x[i+2*p] = (center - turn) * w2;
+            }
+        }
+        static if (!inverse)
+            foreach (j; 0 .. 3) radix.unordered!false(x[j*p .. (j+1)*p]);
     }
 
     /// Returns: The number of complex or real time samples.
@@ -652,9 +697,9 @@ struct GeneralPlan(T)
                 auto padded = work[0 .. kernel.length];
                 foreach (i, z; x) padded[i] = z * roots[i];
                 padded[n .. $] = Z(0, 0);
-                radix.unordered!false(padded);
+                convolutionFft!false(padded);
                 foreach (i, ref z; padded) z *= kernel[i];
-                radix.unordered!true(padded);
+                convolutionFft!true(padded);
                 foreach (i, ref z; x) z = padded[i] * roots[i];
             }
             static if (inverse)
