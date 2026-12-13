@@ -49,7 +49,7 @@ The one-off functions dispatch automatically. The original fixed-storage plans k
 | n | Path | Retained | Complex scratch |
 |---|---|---:|---:|
 | Power of two | Existing DIF/DIT | floor(n/2) | 0 |
-| Other products of 2, 3 and 5 | Mixed-radix DIT | n | n |
+| Other products of 2, 3, 5 and 7 | Mixed-radix DIT | n | n |
 | Any remaining factor | Bluestein | n + m + m/2 | m |
 
 Here m is the smallest length of the form 2ᵏ or 3·2ᵏ at least 2n−2. For output indices 0 through n−1 the required kernel offsets span −(n−1) through n−1. At m = 2n−2 only the endpoints coincide modulo m. Both need exactly the same chirp because their squares agree. Store that value once at the shared index without doubling it. This reduction relies on the symmetry of the Bluestein kernel and does not apply to arbitrary linear convolution.

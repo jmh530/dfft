@@ -258,7 +258,7 @@ private void generalCases(T)() @safe
     alias Z = Complex!T;
     auto scratch = new Z[50_000];
     foreach (n; [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 21, 23, 25, 26, 27, 30,
-                 32, 45, 49, 64, 75, 81, 97, 121, 125, 150, 225, 240, 257, 1000,
+                 32, 35, 45, 49, 64, 75, 77, 81, 97, 121, 125, 150, 210, 225, 240, 257, 343, 1000, 2401,
                  1023, 194, 196, 3000, 8186, 8191, 8192, 10007, 3])
     {
         auto plan = GeneralPlan!T(n);
@@ -333,6 +333,9 @@ private void generalCases(T)() @safe
     foreach (i, v; y) assert(abs(v + 0.4 * sin(4 * PI * i / 5)) < 1e-14);
     assert(GeneralPlan!double(16).scratchLength == 0);
     assert(GeneralPlan!double(15).scratchLength == 15);
+    assert(GeneralPlan!double(343).scratchLength == 343);
+    assert(GeneralPlan!double(210).scratchLength == 210);
+    assert(GeneralPlan!double(77).scratchLength == 192);
     assert(GeneralPlan!double(17).scratchLength == 32);
 }
 
@@ -345,8 +348,8 @@ private void generalCases(T)() @safe
     static foreach (T; AliasSeq!(float, double))
     {{
         alias Z = Complex!T;
-        foreach (pair; [[33, 64], [34, 96], [49, 96], [51, 128],
-                       [65, 128], [66, 192], [97, 192], [98, 256],
+        foreach (pair; [[33, 64], [34, 96], [47, 96], [51, 128],
+                       [65, 128], [66, 192], [97, 192], [99, 256],
                        [769, 1536], [770, 2048], [65537, 131072]])
         {
             const n = pair[0];
@@ -419,11 +422,13 @@ private void generalCases(T)() @safe
     assert(Plan(8).forwardScratchLength == 0);
     assert(Plan(6).forwardScratchLength == 3);
     assert(Plan(6).scratchLength == 6);
-    assert(Plan(14).forwardScratchLength == 12);
-    assert(Plan(14).scratchLength == 19);
+    assert(Plan(14).forwardScratchLength == 7);
+    assert(Plan(14).scratchLength == 14);
+    assert(Plan(22).forwardScratchLength == 24);
+    assert(Plan(22).scratchLength == 35);
 
     // Arbitrary bins, including ignored imaginary DC and Nyquist.
-    foreach (n; [6, 10, 12, 14, 28, 30, 98])
+    foreach (n; [6, 10, 12, 14, 22, 28, 30, 98, 154])
     {
         auto p = Plan(n);
         auto copy = p;

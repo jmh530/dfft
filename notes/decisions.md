@@ -16,6 +16,8 @@
 
 10. Shorten Bluestein convolutions using endpoint sharing and one optional radix-three stage. The [padding study](../benchmarks/padding.md) showed lower warm medians at every tested size where padding shrank. A general smooth convolution would require a second scratch array with the current mixed-radix engine. Defer other radices.
 
+11. Split off factors of seven before entering the existing 2/3/5 recursion. This keeps the extra dispatch out of the smaller butterflies. The [radix-seven study](../benchmarks/seven.md) compares powers of seven and mixed lengths against Bluestein. Its inner convolution lengths remain unchanged.
+
 ## Release scope and roadmap
 
 - **0.1.0 local tag**. Includes source, tests, examples, license and native documentation for contiguous power-of-two float/double complex and real transforms. Support the convenience calls and native plans. Mark the backend protocol and unordered operations provisional. Keep the local comparison sources and all third-party checkouts out of a published artifact pending the [licensing review](licensing.md).

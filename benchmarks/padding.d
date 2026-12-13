@@ -93,10 +93,17 @@ private void compare(T)(int n)
     }
 }
 
-void main()
+void main(string[] args)
 {
     writeln("type,n,operation,version,scratch_complex,median_ns,min_ns,max_ns,max_gc_bytes,relative_l2,checksum");
-    foreach (n; [7, 11, 17, 23, 49, 97, 257, 521, 769, 1009, 2053, 4093, 8193, 10007, 12289, 32771, 65537])
+    import std.conv : to;
+    int[] lengths = [7, 11, 17, 23, 49, 97, 257, 521, 769, 1009, 2053, 4093, 8193, 10007, 12289, 32771, 65537];
+    if (args.length > 1)
+    {
+        lengths.length = 0;
+        foreach (arg; args[1 .. $]) lengths ~= to!int(arg);
+    }
+    foreach (n; lengths)
     {
         compare!float(n);
         compare!double(n);

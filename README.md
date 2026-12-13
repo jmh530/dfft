@@ -44,7 +44,7 @@ void main() @safe
 }
 ```
 
-The general plan uses radix two for powers of two, mixed radix for other lengths factored by 2, 3 and 5, and Bluestein convolution otherwise. The one-off functions select the same algorithms and automatically use the packed real path for every even length.
+The general plan uses radix two for powers of two, mixed radix for other lengths with prime factors drawn from 2, 3, 5 and 7, and Bluestein convolution otherwise. The one-off functions select the same algorithms and automatically use the packed real path for every even length.
 
 ## Reuse storage at powers of two
 

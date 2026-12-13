@@ -498,7 +498,7 @@ struct GeneralPlan(T)
 
     private static bool smooth(size_t length) @safe pure nothrow @nogc
     {
-        static foreach (p; [2, 3, 5])
+        static foreach (p; [2, 3, 5, 7])
             while (length % p == 0) length /= p;
         return length == 1;
     }
@@ -628,6 +628,44 @@ struct GeneralPlan(T)
         return kernel.length ? kernel.length : roots.length;
     }
 
+    // Peel off factors of seven before entering the 2/3/5 recursion.
+    private void mixedSeven(scope const(Z)[] src, size_t stride, scope Z[] dst)
+        const @safe pure nothrow @nogc
+    {
+        const m = dst.length / 7;
+        foreach (j; 0 .. 7)
+        {
+            if (m == 1) dst[j] = src[j * stride];
+            else if (m % 7 == 0)
+                mixedSeven(src[j * stride .. $], stride * 7, dst[j*m .. (j+1)*m]);
+            else mixed(src[j * stride .. $], stride * 7, dst[j*m .. (j+1)*m]);
+        }
+        foreach (k; 0 .. m)
+        {
+            const step = k * stride;
+            const a = dst[k];
+            const b = dst[k+m] * roots[step];
+            const c = dst[k+2*m] * roots[2*step];
+            const d = dst[k+3*m] * roots[3*step];
+            const e = dst[k+4*m] * roots[4*step];
+            const f = dst[k+5*m] * roots[5*step];
+            const g = dst[k+6*m] * roots[6*step];
+            dst[k] = a + (b + g) + (c + f) + (d + e);
+            // Each conjugate root pair gives two outputs with opposite turns.
+            static foreach (q; 1 .. 4)
+            {{
+                const u = roots[q * (n/7)];
+                const v = roots[2*q * (n/7)];
+                const w = roots[(3*q % 7) * (n/7)];
+                const center = a + (b + g) * u.re + (c + f) * v.re + (d + e) * w.re;
+                const delta = (b - g) * u.im + (c - f) * v.im + (d - e) * w.im;
+                const turn = Z(-delta.im, delta.re);
+                dst[k+q*m] = center + turn;
+                dst[k+(7-q)*m] = center - turn;
+            }}
+        }
+    }
+
     // Split by sample index modulo r. Each child computes one strided
     // subsequence into a contiguous segment. Combine at fixed k in place.
     private void mixed(scope const(Z)[] src, size_t stride, scope Z[] dst)
@@ -689,7 +727,8 @@ struct GeneralPlan(T)
                 foreach (ref z; x) z = conj(z);
             if (!kernel.length)
             {
-                mixed(x, 1, work[0 .. n]);
+                if (n % 7 == 0) mixedSeven(x, 1, work[0 .. n]);
+                else mixed(x, 1, work[0 .. n]);
                 x[] = work[0 .. n];
             }
             else

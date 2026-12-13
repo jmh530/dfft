@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added radix seven to mixed-radix transforms. Lengths such as 49 and 210 now need only one complex scratch element per sample.
 - Reduced Bluestein scratch and table sizes by sharing the two outermost chirp offsets and allowing three equal power-of-two blocks. Existing larger workspaces remain valid.
 - Added `GeneralRealPlan!T` and packed even-length execution in `rfft` and `irfft`. Recombination now avoids intermediate overflow for large finite pairs while preserving equal subnormal values.
 - Extended `fft`, `inverseFft`, `rfft` and `irfft` to arbitrary positive lengths. Odd real spectra retain the final bin's imaginary component.
