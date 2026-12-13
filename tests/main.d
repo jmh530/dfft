@@ -1,5 +1,254 @@
 module tests;
 
 import dfft;
+import std.complex : Complex, conj, abs;
+import std.math : abs, cos, sin, log2, PI, sqrt;
+import std.algorithm : max;
 
 void main() {}
+
+// The real part of the complex autocorrelation is the sum of the two
+// real autocorrelations. Reduce eight split chains to four forward FFTs.
+@safe unittest
+{
+    import std.math : isClose;
+    foreach (half; [7, 8, 513, 512])
+    {
+        size_t n = 1;
+        while (n < 2 * half) n *= 2;
+        auto plan = FftPlan(n);
+        auto x = new double[8 * half];
+        foreach (i, ref v; x) v = (i * 37 % 101) / 100.0 - 0.4;
+        auto buffer = new Sample[n];
+        auto power = new Sample[n];
+        power[] = Sample(0, 0);
+        for (size_t start = 0; start < x.length; start += 2 * half)
+        {
+            foreach (i; 0 .. half)
+                buffer[i] = Sample(x[start + i], x[start + half + i]);
+            buffer[half .. $] = Sample(0, 0);
+            plan.forwardUnordered(buffer);
+            foreach (i, z; buffer) power[i].re += z.re * z.re + z.im * z.im;
+        }
+        plan.inverseUnordered(power);
+        foreach (lag; 0 .. half)
+        {
+            double expected = 0;
+            foreach (c; 0 .. 8)
+                foreach (i; lag .. half)
+                    expected += x[c * half + i] * x[c * half + i - lag];
+            assert(isClose(power[lag].re, expected, 1e-11, 1e-11));
+        }
+    }
+}
+
+private alias Wide = Complex!real;
+
+private Wide direct(T)(const(Complex!T)[] x, size_t k, bool inverse) @safe
+{
+    auto sum = Wide(0, 0);
+    foreach (j, z; x)
+    {
+        const angle = (inverse ? 2 : -2) * PI * ((j*k) % x.length) / x.length;
+        sum += Wide(z.re, z.im) * Wide(cos(angle), sin(angle));
+    }
+    return inverse ? sum / x.length : sum;
+}
+
+// Force inference of every native execution path under downstream attributes.
+private void exercise(T)(ref const ComplexPlan!T plan, ref const RealPlan!T rp,
+    scope Complex!T[] a, scope Complex!T[] b, scope T[] x)
+    @safe pure nothrow @nogc
+{
+    plan.forward(a);
+    plan.inverse(a);
+    plan.forward(a, b);
+    plan.inverse(b, a);
+    plan.forwardUnordered(a);
+    plan.inverseUnordered(a);
+    rp.forward(x, a[0 .. rp.bins]);
+    rp.inverse(a[0 .. rp.bins], x, b);
+}
+
+private void validate(T)() @safe
+{
+    alias Z = Complex!T;
+    uint seed = 137;
+    T draw()
+    {
+        seed = seed * 1664525 + 1013904223;
+        return cast(T)((seed >> 8) / 8388608.0 - 1);
+    }
+    auto scratch = new Z[32768];
+    foreach (n; [1, 2, 4, 8, 16, 32, 64, 128, 256, 1024, 16384, 65536, 8])
+    {
+        auto plan = ComplexPlan!T(n);
+        auto rp = RealPlan!T(n);
+        auto a = new Z[n], b = new Z[n];
+        auto x = new T[n];
+        const tol = 12 * T.epsilon * (1 + log2(real(n)));
+        foreach (signal; 0 .. (n <= 256 ? 7 : 1))
+        {
+            foreach (i, ref z; a)
+            {
+                const angle = 2 * PI * 3 * i / n;
+                final switch (cast(Kind) signal)
+                {
+                    case Kind.random: z = Z(draw(), draw()); break;
+                    case Kind.tone: z = Z(cast(T)cos(angle), cast(T)sin(angle)); break;
+                    case Kind.constant: z = Z(3, 0); break;
+                    case Kind.alternating: z = Z(i % 2 ? -1 : 1, 0); break;
+                    case Kind.sparse: z = Z(i == n/2 ? -5 : 0, 0); break;
+                    case Kind.large: z = Z(draw(), draw()) * (T.max / 1024); break;
+                    case Kind.small: z = Z(draw(), draw()) * (T.min_normal * 1024); break;
+                }
+                x[i] = z.re;
+            }
+            auto original = a.dup;
+            auto copy = plan;
+            copy.forward(a, b);
+            assert(a == original);
+            plan.forward(a);
+            assert(a == b && b == fft(original));
+            auto inv = inverseFft(original);
+            auto y = rfft(x);
+            assert(y[0].im == 0 && y[$-1].im == 0);
+            auto full = new Z[n];
+            foreach (i, v; x) full[i] = Z(v, 0);
+            plan.forward(full);
+            auto saved = y.dup;
+            auto restored = new T[n];
+            rp.inverse(y, restored, scratch);
+            assert(y == saved && restored == irfft(y, n));
+            plan.inverse(a);
+            real scale = 0;
+            foreach (v; original) scale = max(scale, abs(real(v.re)), abs(real(v.im)));
+            if (scale == 0) scale = 1;
+            real energy = 0, spectral = 0, error = 0, peak = 0, halfPeak = 0;
+            foreach (k, z; original)
+            {
+                const value = Wide(z.re, z.im) / scale;
+                const bin = Wide(b[k].re, b[k].im) / scale;
+                const diff = Wide(a[k].re, a[k].im) / scale - value;
+                energy += value.re^^2 + value.im^^2;
+                spectral += bin.re^^2 + bin.im^^2;
+                error += diff.re^^2 + diff.im^^2;
+                const refBin = k < y.length ? y[k] : conj(y[n-k]);
+                const realErr = abs(Wide(full[k].re, full[k].im) -
+                    Wide(refBin.re, refBin.im)) / scale;
+                halfPeak = max(halfPeak, realErr);
+                assert(realErr <= tol * n);
+                assert(abs(real(restored[k]) - x[k]) / scale <= tol);
+                if (n <= 256)
+                {
+                    const delta = abs(bin - direct(original, k, false) / scale);
+                    peak = max(peak, delta);
+                    assert(delta <= tol * n);
+                    assert(abs(Wide(inv[k].re, inv[k].im) / scale -
+                        direct(original, k, true) / scale) <= tol);
+                }
+            }
+            assert(abs(spectral / n - energy) <= tol * energy);
+            assert(sqrt(error / energy) <= tol);
+            version (Report)
+            {
+                import std.stdio : writefln;
+                writefln("%s,%s,%s,%.6g,%.6g,%.6g,%.6g", T.stringof, n, signal,
+                    n <= 256 ? peak / n : real.nan, halfPeak / n,
+                    sqrt(error / energy), abs(spectral / n / energy - 1));
+            }
+            exercise(plan, rp, a, b, x);
+        }
+    }
+}
+
+private enum Kind { random, tone, constant, alternating, sparse, large, small }
+
+@safe unittest
+{
+    validate!float();
+    validate!double();
+}
+
+// Catching contract failures requires @system in this test.
+@system unittest
+{
+    import std.exception : assertThrown;
+    import core.exception : AssertError;
+    static assert(!__traits(compiles, ComplexPlan!int(2)));
+    assert(!FftPlan.supports(size_t.max));
+    assertThrown(RealPlan!float(3));
+    assertThrown(irfft([Sample(0, 0)], 2));
+    auto p = FftPlan(4);
+    auto r = RealPlan!double(4);
+    Sample[8] b;
+    double[4] x;
+    version (assert)
+    {
+        assertThrown!AssertError(p.forward(b[]));
+        assertThrown!AssertError(p.inverse(b[0 .. 4], b[1 .. 5]));
+        assertThrown!AssertError(r.forward(x[], b[]));
+        assertThrown!AssertError(r.inverse(b[0 .. 3], x[], b[3 .. 4]));
+        assertThrown!AssertError(r.inverse(b[0 .. 3], x[], b[1 .. 3]));
+    }
+}
+
+// Linear convolution, cross-correlation and arbitrary half-spectrum input.
+@safe unittest
+{
+    double[8] a = [1, 2, 3, 0, 0, 0, 0, 0], b = [4, 5, 0, 0, 0, 0, 0, 0];
+    auto x = rfft(a[]), y = rfft(b[]);
+    auto cross = x.dup;
+    foreach (k, ref v; x)
+    {
+        cross[k] *= conj(y[k]);
+        v *= y[k];
+    }
+    auto c = irfft(x, 8), d = irfft(cross, 8);
+    foreach (i, v; [4, 13, 22, 15, 0, 0, 0, 0]) assert(abs(c[i] - v) < 1e-13);
+    foreach (i, v; [14, 23, 12, 0, 0, 0, 0, 5]) assert(abs(d[i] - v) < 1e-13);
+    Sample[5] bins = [Sample(1, 2), Sample(3, 4), Sample(-1, 3), Sample(0, 5), Sample(7, 8)];
+    auto actual = irfft(bins[], 8);
+    auto full = bins[].dup;
+    full[0].im = full[4].im = 0;
+    foreach_reverse (i; 1 .. 4) full ~= conj(bins[i]);
+    foreach (i, v; actual) assert(abs(v - direct(full, i, true).re) < 1e-13);
+}
+
+// Reassign and move the original while an independent copy is in use.
+@safe unittest
+{
+    import core.lifetime : move;
+    auto p = FftPlan(8);
+    auto copy = p;
+    p = FftPlan(4);
+    auto moved = move(p);
+    Sample[8] x;
+    x[] = Sample(0, 0);
+    x[1] = Sample(1, 0);
+    copy.forward(x[]);
+    copy.inverse(x[]);
+    assert(abs(x[1].re - 1) < 1e-14);
+    assert(copy.length == 8 && moved.length == 4);
+    moved.forward(x[0 .. 4]);
+    assert(abs(x[1].im + 1) < 1e-14);
+
+    auto rp = RealPlan!double(8);
+    auto other = rp;
+    rp = RealPlan!double(1);
+    double[8] a = [1, -1, 1, -1, 1, -1, 1, -1];
+    Sample[5] bins;
+    other.forward(a[], bins[]);
+    assert(bins[4] == Sample(8, 0));
+    other.inverse(bins[], a[], x[]);
+    assert(a[1] == -1 && rp.bins == 1);
+}
+
+// A weak DC component amid near cancellation needs an absolute error check.
+@safe unittest
+{
+    double[8] x = [1, -1, 1, -1, 1, -1, 1, -1 + 16 * double.epsilon];
+    auto bins = rfft(x[]);
+    assert(abs(bins[0].re - 16 * double.epsilon) <= double.epsilon);
+    assert(abs(bins[4].re - 8) <= 16 * double.epsilon);
+}
