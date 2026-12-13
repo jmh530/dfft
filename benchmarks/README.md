@@ -119,9 +119,7 @@ done
 "$L" "${flags[@]}" -preview=dip1000 -unittest -d-version=Report -of=build/accuracy tests/main.d source/dfft.d
 build/accuracy   # data rows, add the header from results/accuracy-linux.csv
 "$L" -O1 -g -fsanitize=address -unittest -Isource -of=build/asan tests/main.d source/dfft.d
-ASAN_OPTIONS=detect_leaks=0 build/asan
-# For the expanded post-0.1.0 tests, see the sanitizer limitation in four.md.
-ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0 build/asan
+ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1 build/asan
 G=/home/jhall/dlang/ce-gcc-16.2.0/bin/gdc
 "$G" --version
 "$G" -O2 -funittest -Isource tests/main.d source/dfft.d -o build/gdc-tests

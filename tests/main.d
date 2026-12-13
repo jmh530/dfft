@@ -354,6 +354,19 @@ private void generalCases(T)() @safe
         {
             const n = pair[0];
             auto plan = GeneralPlan!T(n);
+            version (LDC_AddressSanitizer)
+            {
+                // ASan can put plan on a fake stack outside the GC's scan.
+                // Keep a copy in thread-local storage through this iteration.
+                static GeneralPlan!T root = GeneralPlan!T.init;
+                root = plan;
+                scope (exit) root = GeneralPlan!T.init;
+            }
+            if (n == 65537)
+            {
+                import core.memory : GC;
+                GC.collect();
+            }
             assert(plan.scratchLength == pair[1]);
             auto scratch = new Z[plan.scratchLength + 1];
             scratch[$-1] = Z(2, 3);

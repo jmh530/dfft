@@ -18,9 +18,11 @@ Across 16 affected lengths, two precisions and two platforms, 63 of 64 forward m
 
 The Ubuntu comparison against double PocketFFT covered every complex forward bin at all 21 lengths. Maximum relative L2 differences rounded up were 2.83e−7 for float and 6.95e−16 for double.
 
-### AddressSanitizer limitation
+### AddressSanitizer and plan lifetime
 
-With LDC 1.43.0 on Ubuntu, the expanded tests failed the 65,537-point Bluestein endpoint assertion with `ASAN_OPTIONS=detect_leaks=0`. A diagnostic run found NaNs in the sampled double bins. The same assertion failed with the expanded tests against the previous implementation. Neither run reported a sanitizer violation. Both revisions passed with `detect_stack_use_after_return=0` added, including three consecutive runs of the new implementation. This disables the fake stack used to detect accesses after a function returns. The cause remains unconfirmed. The numerical checks and tolerances are unchanged.
+With LDC 1.43.0 on Ubuntu, the 65,537-point Bluestein endpoint test produced NaNs in double precision on both revisions. AddressSanitizer can move a local plan onto a fake stack to detect uses after return. In this run the D collector missed the plan's references. Allocating scratch triggered a collection and returned the address of the live chirp table. The NaN initialization of scratch also overwrote the radix-two roots.
+
+The [endpoint test](../tests/main.d) now holds a shallow copy of the plan in thread-local storage during each LDC AddressSanitizer iteration and clears it on exit. It forces a collection before allocating scratch at 65,537 in both precisions. With stack-use-after-return detection enabled, three consecutive runs at `-O1 -g` passed. Removing only the extra root reproduced the assertion. The library, transform arithmetic and tolerances are unchanged. This test workaround does not change how the runtime scans other programs.
 
 ## Reproduction
 
