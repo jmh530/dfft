@@ -10,7 +10,7 @@ The DUB search for fft found [Dplug](https://github.com/AuburnSounds/Dplug/tree/
 
 ## API and implementation choices
 
-[NumPy](https://numpy.org/doc/stable/reference/routines.fft.html) and [SciPy](https://docs.scipy.org/doc/scipy/reference/generated/scipy.fft.fft.html) provide familiar one-off calls with sign and scaling conventions used here. SciPy also exposes workers, axes and norm options. Restricting this interface to a single axis and one scale makes composition predictable. There is no implicit float promotion. Full spectra use complex inputs with zero imaginary components. The real plan always returns half spectra. Explicit n on irfft covers the singleton and leaves room for odd lengths. Only complex plans support in-place execution. Real in-place conventions would require padded scalars, aliasing and extra safety rules.
+[NumPy](https://numpy.org/doc/stable/reference/routines.fft.html) and [SciPy](https://docs.scipy.org/doc/scipy/reference/generated/scipy.fft.fft.html) provide familiar one-off calls with sign and scaling conventions used here. SciPy also exposes workers, axes and norm options. Restricting this interface to a single axis and one scale makes composition predictable. There is no implicit float promotion. Full spectra use complex inputs with zero imaginary components. The real plan always returns half spectra. Explicit n on irfft distinguishes odd and even lengths that have the same bin count. Only complex plans support in-place execution. Real in-place conventions would require padded scalars, aliasing and extra safety rules.
 
 The original double spelling survives as an alias. `ComplexPlan!float` and `RealPlan!float` separate precision from data layout. Exact D slices expose length and mutation, avoid instantiating kernels for each range and allow safe stack borrowing. A separate workspace object adds little for a single scratch slice. Nothing stores a borrowed pointer. Native copies and assignments share GC tables. A move transfers the descriptor, and a moved-from plan needs reinitialization. Concurrent callers can use an immutable plan and separate buffers as in [shared.d](../examples/shared.d). No special alignment beyond that of T and Complex!T is required. GC setup remains unsuitable for a completely heap-free application.
 
@@ -42,4 +42,24 @@ Keep that implementation as the compatibility reference. An optional eigen-d ada
 - CmdStanD's Phobos-only policy and DStan's TinyStan storage can remain intact. For borrowed strided rows, gather just the selected parameter into the ranking or centering pass. Mir's covariance views and histogram accumulator distinguish borrowed storage from allocating factories. A future optional adapter could accept rank-one ndslices and gather non-unit strides into an existing buffer. Measure against the stride-eight benchmark before adding layout machinery.
 - Cross-correlation uses X times conjugate(Y). Convolution uses X times Y. Pad to at least a+b−1 for linear filtering, probability mass convolution or gridded KDE. Otherwise the result wraps. Grid spacing, kernel centering, boundary bias and density normalization stay downstream. For a periodogram divide squared magnitude by the chosen window energy and sampling rate, double only interior one-sided bins and average segments for spectral estimates. Time-series lag normalization and detrending are application choices.
 
-Mixed radix is attractive for smooth non-powers. Naive generic prime stages can be quadratic. Bluestein bounds this with a convolution and additional chirp tables, padding and scratch. Rader needs primitive-root permutations and a useful factorization of p−1. Split radix, wider codelets, SIMD, tiled transposes, batching and multiple axes increase code and validation surface. Defer them until representative workloads justify separate paths. Zero padding changes frequency spacing and cannot replace an exact arbitrary-length DFT.
+## General lengths after 0.1.0
+
+The one-off functions dispatch automatically. The original fixed-storage plans keep their size restrictions so that callers can rely on the same allocation and unordered-bin guarantees. `GeneralPlan!T` takes explicit scratch instead. It is a native plan, independent of the experimental backend protocol. Both precisions use the following rules. Sizes count complex elements and exclude descriptors, output and the O(log n) recursion stack.
+
+| n | Path | Retained | Complex scratch |
+|---|---|---:|---:|
+| Power of two | Existing DIF/DIT | floor(n/2) | 0 |
+| Other products of 2, 3 and 5 | Mixed-radix DIT | n | n |
+| Any remaining factor | Bluestein | n + m + m/2 | m |
+
+Here m is the smallest power of two ≥ 2n−1. Real operations add n complex scratch values for Hermitian expansion or promotion to complex input. Only DC and an even-length Nyquist bin are necessarily real. Use `RealPlan` at powers of two for tighter memory bounds. Passing a longer scratch slice is allowed. Its contents need no initialization. All arrays passed to one operation must be disjoint.
+
+The mixed path transforms residue classes modulo r recursively, then combines their corresponding bins with r-point butterflies. Twiddle exponents are scaled by the input stride. For r=3 and 5, conjugate root pairs share sums and differences. The separate destination lets the strided reads finish before writing the original signal. Recursion stops at one sample per child. Radix selection uses integer divisibility and never sends a large prime into a quadratic butterfly.
+
+Bluestein uses 2jk = j² + k² − (j−k)². Multiply by exp(−πij²/n), convolve with the reflected positive chirp and multiply by the negative chirp again. Only the inner convolution is padded. Integer odd differences keep the phase index modulo 2n. The plan caches the permuted kernel spectrum scaled by 1/m to avoid amplifying intermediate values in the unnormalized convolution inverse. Both non-power paths invert by conjugation and a final 1/n factor. This does not guarantee overflow or underflow protection for every finite input.
+
+The formulas are independently implemented in D. The separate [general-length study](../benchmarks/general.md) compares the strategies and checks output against PocketFFT.
+
+## Further options
+
+Rader needs primitive-root permutations and a useful factorization of p−1. Split radix, wider codelets, SIMD, tiled transposes, batching and multiple axes increase code and validation surface. Defer them until representative workloads justify separate paths. Zero padding changes frequency spacing and cannot replace an exact arbitrary-length DFT.
