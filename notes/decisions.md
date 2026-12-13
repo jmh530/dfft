@@ -18,6 +18,8 @@
 
 11. Split off factors of seven before entering the existing 2/3/5 recursion. This keeps the extra dispatch out of the smaller butterflies. The [radix-seven study](../benchmarks/seven.md) compares powers of seven and mixed lengths against Bluestein. Its inner convolution lengths remain unchanged.
 
+12. In mixed-radix plans, handle factors of four after seven and before the 2/3/5 recursion. A separate loop avoids adding a branch inside the other butterflies. Each radix-four stage replaces two binary stages and writes the four bins in natural order. The [paired measurements](../benchmarks/four.md) include lengths with and without factors of seven.
+
 ## Release scope and roadmap
 
 - **0.1.0 local tag**. Includes source, tests, examples, license and native documentation for contiguous power-of-two float/double complex and real transforms. Support the convenience calls and native plans. Mark the backend protocol and unordered operations provisional. Keep the local comparison sources and all third-party checkouts out of a published artifact pending the [licensing review](licensing.md).

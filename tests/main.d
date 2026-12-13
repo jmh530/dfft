@@ -258,8 +258,8 @@ private void generalCases(T)() @safe
     alias Z = Complex!T;
     auto scratch = new Z[50_000];
     foreach (n; [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 21, 23, 25, 26, 27, 30,
-                 32, 35, 45, 49, 64, 75, 77, 81, 97, 121, 125, 150, 210, 225, 240, 257, 343, 1000, 2401,
-                 1023, 194, 196, 3000, 8186, 8191, 8192, 10007, 3])
+                 28, 32, 35, 45, 48, 49, 64, 75, 77, 81, 96, 97, 112, 121, 125, 150, 194, 196, 210,
+                 225, 240, 257, 343, 768, 1000, 1023, 2401, 3000, 7168, 8186, 8191, 8192, 10007, 3])
     {
         auto plan = GeneralPlan!T(n);
         auto copy = plan;
@@ -428,7 +428,7 @@ private void generalCases(T)() @safe
     assert(Plan(22).scratchLength == 35);
 
     // Arbitrary bins, including ignored imaginary DC and Nyquist.
-    foreach (n; [6, 10, 12, 14, 22, 28, 30, 98, 154])
+    foreach (n; [6, 10, 12, 14, 22, 28, 30, 56, 96, 98, 154, 224])
     {
         auto p = Plan(n);
         auto copy = p;

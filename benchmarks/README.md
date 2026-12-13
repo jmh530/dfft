@@ -1,6 +1,6 @@
 # Validation and performance · 2026-12-13
 
-For the development version after v0.1.0, see [arbitrary-length results](general.md), [Bluestein padding](padding.md) and [radix seven](seven.md). The rest of this page describes v0.1.0.
+For the development version after v0.1.0, see [arbitrary-length results](general.md), [Bluestein padding](padding.md), [radix seven](seven.md) and [mixed radix four](four.md). The rest of this page describes v0.1.0.
 
 The [historical experiment](#historical-experiment) is separate. The following measurements use this standalone module. Single process, single-threaded transforms on an Intel Core Ultra 7 258V, x86-64, Windows build 26300 and Ubuntu 24.04.4 on WSL2 kernel 6.6.87.2. Windows scheduler unrestricted, Linux standalone times pinned to logical CPU 2. Scheduling and clock variation were visible. Results describe these runs only.
 
@@ -120,6 +120,8 @@ done
 build/accuracy   # data rows, add the header from results/accuracy-linux.csv
 "$L" -O1 -g -fsanitize=address -unittest -Isource -of=build/asan tests/main.d source/dfft.d
 ASAN_OPTIONS=detect_leaks=0 build/asan
+# For the expanded post-0.1.0 tests, see the sanitizer limitation in four.md.
+ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0 build/asan
 G=/home/jhall/dlang/ce-gcc-16.2.0/bin/gdc
 "$G" --version
 "$G" -O2 -funittest -Isource tests/main.d source/dfft.d -o build/gdc-tests

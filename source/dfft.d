@@ -628,7 +628,7 @@ struct GeneralPlan(T)
         return kernel.length ? kernel.length : roots.length;
     }
 
-    // Peel off factors of seven before entering the 2/3/5 recursion.
+    // Peel off factors of seven before handling the remaining radices.
     private void mixedSeven(scope const(Z)[] src, size_t stride, scope Z[] dst)
         const @safe pure nothrow @nogc
     {
@@ -638,7 +638,7 @@ struct GeneralPlan(T)
             if (m == 1) dst[j] = src[j * stride];
             else if (m % 7 == 0)
                 mixedSeven(src[j * stride .. $], stride * 7, dst[j*m .. (j+1)*m]);
-            else mixed(src[j * stride .. $], stride * 7, dst[j*m .. (j+1)*m]);
+            else mixedFour(src[j * stride .. $], stride * 7, dst[j*m .. (j+1)*m]);
         }
         foreach (k; 0 .. m)
         {
@@ -663,6 +663,34 @@ struct GeneralPlan(T)
                 dst[k+q*m] = center + turn;
                 dst[k+(7-q)*m] = center - turn;
             }}
+        }
+    }
+
+    // Combine two binary stages in natural frequency order. Once the
+    // length is no longer divisible by four, no child can use radix four.
+    private void mixedFour(scope const(Z)[] src, size_t stride, scope Z[] dst)
+        const @safe pure nothrow @nogc
+    {
+        if (dst.length % 4) return mixed(src, stride, dst);
+        const m = dst.length / 4;
+        foreach (j; 0 .. 4)
+        {
+            if (m == 1) dst[j] = src[j * stride];
+            else mixedFour(src[j * stride .. $], stride * 4, dst[j*m .. (j+1)*m]);
+        }
+        foreach (k; 0 .. m)
+        {
+            const step = k * stride;
+            const a = dst[k];
+            const b = dst[k+m] * roots[step];
+            const c = dst[k+2*m] * roots[2*step];
+            const d = dst[k+3*m] * roots[3*step];
+            const diff = b - d;
+            const turn = Z(diff.im, -diff.re);
+            dst[k] = (a + c) + (b + d);
+            dst[k+m] = (a - c) + turn;
+            dst[k+2*m] = (a + c) - (b + d);
+            dst[k+3*m] = (a - c) - turn;
         }
     }
 
@@ -728,7 +756,7 @@ struct GeneralPlan(T)
             if (!kernel.length)
             {
                 if (n % 7 == 0) mixedSeven(x, 1, work[0 .. n]);
-                else mixed(x, 1, work[0 .. n]);
+                else mixedFour(x, 1, work[0 .. n]);
                 x[] = work[0 .. n];
             }
             else
