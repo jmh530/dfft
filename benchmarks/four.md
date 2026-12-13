@@ -24,6 +24,32 @@ With LDC 1.43.0 on Ubuntu, the 65,537-point Bluestein endpoint test produced NaN
 
 The [endpoint test](../tests/main.d) now holds a shallow copy of the plan in thread-local storage during each LDC AddressSanitizer iteration and clears it on exit. It forces a collection before allocating scratch at 65,537 in both precisions. With stack-use-after-return detection enabled, three consecutive runs at `-O1 -g` passed. Removing only the extra root reproduced the assertion. The library, transform arithmetic and tolerances are unchanged. This test workaround does not change how the runtime scans other programs.
 
+#### Standalone collector check
+
+[asan_gc.d](asan_gc.d) isolates this interaction without importing dfft. A helper verifies that the collector recognizes a newly allocated slice before returning. The caller forces collection and checks the pointer again without reading the allocation. This is a diagnostic with an expected failure on the affected toolchain, separate from the passing library tests.
+
+On Ubuntu under WSL2 with LDC 1.43.0, the results were the same at `-O0`, `-O1` and `-O3`. The failure repeated in five additional runs at `-O1`.
+
+| Build | Stack-use-after-return detection | Result after collection |
+|---|---|---|
+| Plain | N/A | Live |
+| ASan | Off | Live |
+| ASan | On | Missing |
+| ASan with a thread-local copy | On | Live |
+
+Run from the repository root with `L` set to the LDC executable. The final command reproduces the assertion on the tested build.
+
+```bash
+mkdir -p build
+"$L" -O1 -of=build/plain benchmarks/asan_gc.d
+build/plain
+"$L" -O1 -fsanitize=address -d-version=KeepRoot -of=build/rooted benchmarks/asan_gc.d
+ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1 build/rooted
+"$L" -O1 -fsanitize=address -of=build/diag benchmarks/asan_gc.d
+ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0 build/diag
+ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1 build/diag
+```
+
 ## Reproduction
 
 Use the [padding comparison](padding.md#reproduce) with baseline `90e3dd9` and pass these arguments to the benchmark on both platforms.
