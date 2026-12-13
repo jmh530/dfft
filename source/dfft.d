@@ -307,6 +307,74 @@ private bool disjoint(T)(scope const(T)[] a, scope const(T)[] b) @safe pure noth
     return !overlap(a, b).length;
 }
 
+// Both packed plans use the same recombination for n = 2m.
+// When m is odd each interior bin has a distinct partner.
+private struct RealPacking(T)
+{
+    private alias Z = Complex!T;
+    private Z[] factors;
+
+    this(size_t n) @safe
+    {
+        factors = new Z[n / 4];
+        foreach (i, ref factor; factors)
+        {
+            const w = phase!T(i + 1, n);
+            factor = Z(w.im, -w.re); // -i exp(-2 pi i k/n)
+        }
+    }
+
+    // Return the half-sum and half-difference. Only halve first near
+    // overflow, since halving two equal least subnormals loses both.
+    private static Z halves(T a, T b) @safe pure nothrow @nogc
+    {
+        import std.math : abs;
+        if (abs(a) > T.max / 2 || abs(b) > T.max / 2)
+        {
+            a *= T(0.5);
+            b *= T(0.5);
+            return Z(a + b, a - b);
+        }
+        return Z((a + b) * T(0.5), (a - b) * T(0.5));
+    }
+
+    // Pair k and m-k, m = n/2. The packed spectrum is E + i O for
+    // even and odd subsequences. Its reflected conjugate is E - i O.
+    // Recover E and the weighted odd term together before either write.
+    private void split(bool inverse)(scope const(Z)[] src, scope Z[] dst)
+        const @safe pure nothrow @nogc
+    {
+        const m = dst.length;
+        foreach (i, f; factors)
+        {
+            const k = i + 1;
+            const a = src[k], b = conj(src[m - k]);
+            const x = halves(a.re, b.re), y = halves(a.im, b.im);
+            const even = Z(x.re, y.re);
+            const odd = Z(x.im, y.im) * (inverse ? conj(f) : f);
+            dst[k] = even + odd;
+            if (k != m - k) dst[m - k] = conj(even - odd);
+        }
+    }
+
+    void finish(scope Z[] spectrum) const @safe pure nothrow @nogc
+    {
+        auto pairs = spectrum[0 .. $-1];
+        const dc = pairs[0];
+        split!false(pairs, pairs);
+        spectrum[0] = Z(dc.re + dc.im, 0);
+        spectrum[$-1] = Z(dc.re - dc.im, 0);
+    }
+
+    void prepare(scope const(Z)[] spectrum, scope Z[] pairs)
+        const @safe pure nothrow @nogc
+    {
+        const a = spectrum[0].re, b = spectrum[$-1].re;
+        pairs[0] = halves(a, b);
+        split!true(spectrum, pairs);
+    }
+}
+
 /++
 Packed real transforms with a nonnegative half spectrum. Copies share
 read-only tables. All slices in one call must have disjoint storage.
@@ -318,7 +386,7 @@ struct RealPlan(T)
 {
     private alias Z = Complex!T;
     private ComplexPlan!T packed;
-    private Z[] factors;
+    private RealPacking!T packing;
     private size_t n;
     @disable this();
 
@@ -332,12 +400,7 @@ struct RealPlan(T)
         enforce(ComplexPlan!T.supports(length), "Unsupported real FFT length");
         n = length;
         packed = ComplexPlan!T(n == 1 ? 1 : n / 2);
-        factors = new Z[n / 4];
-        foreach (i, ref factor; factors)
-        {
-            const w = phase!T(i + 1, n);
-            factor = Z(w.im, -w.re); // -i exp(-2 pi i k/n)
-        }
+        packing = RealPacking!T(n);
     }
 
     /// Returns: Number of time samples.
@@ -348,24 +411,6 @@ struct RealPlan(T)
 
     /// Returns: Minimum inverse scratch length in complex elements. Forward needs none.
     @property size_t scratchLength() const @safe pure nothrow @nogc { return n / 2; }
-
-    // Pair k and m-k, m = n/2. The packed spectrum is E + i O for
-    // even and odd subsequences. Its reflected conjugate is E - i O.
-    // Recover E and the weighted odd term together before either write.
-    private void split(bool inverse)(scope const(Z)[] src, scope Z[] dst)
-        const @safe pure nothrow @nogc
-    {
-        const m = n / 2;
-        foreach (i, f; factors)
-        {
-            const k = i + 1;
-            const a = src[k], b = conj(src[m - k]);
-            const even = (a + b) * T(0.5);
-            const odd = ((a - b) * T(0.5)) * (inverse ? conj(f) : f);
-            dst[k] = even + odd;
-            if (k != m - k) dst[m - k] = conj(even - odd);
-        }
-    }
 
     /++ Params:
             input = Exactly n real samples, preserved.
@@ -384,10 +429,7 @@ struct RealPlan(T)
         auto pairs = spectrum[0 .. n / 2];
         foreach (i, ref z; pairs) z = Z(input[2*i], input[2*i+1]);
         packed.forward(pairs);
-        const dc = pairs[0];
-        split!false(pairs, pairs);
-        spectrum[0] = Z(dc.re + dc.im, 0);
-        spectrum[$-1] = Z(dc.re - dc.im, 0);
+        packing.finish(spectrum);
     }
 
     ///
@@ -417,9 +459,7 @@ struct RealPlan(T)
             return;
         }
         auto pairs = scratch[0 .. scratchLength];
-        const a = spectrum[0].re, b = spectrum[$-1].re;
-        pairs[0] = Z((a + b) * T(0.5), (a - b) * T(0.5));
-        split!true(spectrum, pairs);
+        packing.prepare(spectrum, pairs);
         packed.inverse(pairs);
         foreach (i, z; pairs)
         {
@@ -713,6 +753,120 @@ struct GeneralPlan(T)
     }
 }
 
+/++
+Fixed-length real transforms with caller-owned scratch. Even lengths use
+a half-length complex transform. Odd lengths use a full complex transform.
+Copies share read-only tables. Each call needs disjoint buffers.
+Params:
+    T = float or double.
++/
+struct GeneralRealPlan(T)
+    if (scalar!T)
+{
+    private alias Z = Complex!T;
+    private GeneralPlan!T plan;
+    private RealPacking!T packing;
+    private size_t n;
+    @disable this();
+
+    /++ Params:
+            length = Proposed number of real samples.
+        Returns: Whether plan and scratch sizes are representable,
+            without checking available memory.
+    +/
+    static bool supports(size_t length) @safe pure nothrow @nogc
+    {
+        return length / 2 < size_t.max / Z.sizeof &&
+            GeneralPlan!T.supports(length % 2 ? length : length / 2);
+    }
+
+    /++ Params:
+            length = Positive number of real samples, including one.
+        Returns: A reusable plan with GC-owned tables for exactly length samples.
+        Throws: Exception for zero or an unrepresentable length.
+    +/
+    this(size_t length) @safe
+    {
+        enforce(supports(length), "Unsupported general real FFT length");
+        n = length;
+        plan = GeneralPlan!T(n % 2 ? n : n / 2);
+        if (n % 2 == 0) packing = RealPacking!T(n);
+    }
+
+    /// Returns: The number of time samples.
+    @property size_t length() const @safe pure nothrow @nogc { return n; }
+
+    /// Returns: Number of nonnegative bins, floor(n/2) + 1.
+    @property size_t bins() const @safe pure nothrow @nogc { return n / 2 + 1; }
+
+    /// Returns: Minimum forward scratch in complex elements, zero for even powers of two.
+    @property size_t forwardScratchLength() const @safe pure nothrow @nogc
+    {
+        return n % 2 ? plan.realScratchLength : plan.scratchLength;
+    }
+
+    /// Returns: Minimum inverse scratch in complex elements, sufficient for both directions.
+    @property size_t scratchLength() const @safe pure nothrow @nogc
+    {
+        return plan.realScratchLength;
+    }
+
+    /++ Params:
+            input = Exactly n real samples, preserved.
+            spectrum = Exactly bins complex outputs, DC first, unscaled negative
+                exponent. DC and the even-length Nyquist bin have zero imaginary part.
+            scratch = At least forwardScratchLength complex values. The used prefix is overwritten.
+        Returns: No value. For odd n the final bin can be complex.
+    +/
+    void forward(scope const(T)[] input, scope Z[] spectrum, scope Z[] scratch)
+        const @safe pure nothrow @nogc
+    in (n && input.length == n && spectrum.length == bins)
+    in (scratch.length >= forwardScratchLength && disjoint(spectrum, scratch))
+    {
+        if (n % 2) return plan.forwardReal(input, spectrum, scratch);
+        auto pairs = spectrum[0 .. n / 2];
+        foreach (i, ref z; pairs) z = Z(input[2*i], input[2*i+1]);
+        plan.forward(pairs, scratch);
+        packing.finish(spectrum);
+    }
+
+    /++ Params:
+            spectrum = Exactly bins nonnegative frequencies, preserved. Imaginary
+                parts at DC and even-length Nyquist are ignored.
+            output = Exactly n real samples reconstructed with 1/n normalization.
+            scratch = At least scratchLength complex values. The used prefix is overwritten.
+        Returns: No value. All buffers remain caller-owned.
+    +/
+    void inverse(scope const(Z)[] spectrum, scope T[] output, scope Z[] scratch)
+        const @safe pure nothrow @nogc
+    in (n && spectrum.length == bins && output.length == n && scratch.length >= scratchLength)
+    in (disjoint(spectrum, scratch))
+    {
+        if (n % 2) return plan.inverseReal(spectrum, output, scratch);
+        auto pairs = scratch[0 .. n/2];
+        packing.prepare(spectrum, pairs);
+        plan.inverse(pairs, scratch[n/2 .. $]);
+        foreach (i, z; pairs)
+        {
+            output[2*i] = z.re;
+            output[2*i+1] = z.im;
+        }
+    }
+}
+
+///
+@safe unittest
+{
+    auto p = GeneralRealPlan!double(6);
+    double[6] x = [1, 0, 1, 0, 1, 0];
+    auto bins = new Sample[p.bins];
+    auto work = new Sample[p.scratchLength];
+    p.forward(x[], bins, work);
+    assert(bins[3] == Sample(3, 0));
+    p.inverse(bins, x[], work);
+    assert(x[] == [1.0, 0, 1, 0, 1, 0]);
+}
+
 /++ Params:
         T = float or double.
         input = Nonempty slice of complex samples. Preserved.
@@ -768,9 +922,9 @@ Complex!T[] rfft(T)(scope const(T)[] input) @safe
 {
     if (!ComplexPlan!T.supports(input.length))
     {
-        auto general = GeneralPlan!T(input.length);
+        auto general = GeneralRealPlan!T(input.length);
         auto output = new Complex!T[general.bins];
-        general.forwardReal(input, output, new Complex!T[general.realScratchLength]);
+        general.forward(input, output, new Complex!T[general.forwardScratchLength]);
         return output;
     }
     auto plan = RealPlan!T(input.length);
@@ -792,9 +946,9 @@ T[] irfft(T)(scope const(Complex!T)[] input, size_t n) @safe
     enforce(input.length == n / 2 + 1, "Incorrect half-spectrum length");
     if (!ComplexPlan!T.supports(n))
     {
-        auto general = GeneralPlan!T(n);
+        auto general = GeneralRealPlan!T(n);
         auto output = new T[general.length];
-        general.inverseReal(input, output, new Complex!T[general.realScratchLength]);
+        general.inverse(input, output, new Complex!T[general.scratchLength]);
         return output;
     }
     auto plan = RealPlan!T(n);

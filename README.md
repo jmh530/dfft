@@ -23,6 +23,8 @@ Run `dub build` and `dub test` from this directory. For a local consumer add `"d
 
 ## Reuse storage at arbitrary lengths
 
+For repeated real transforms use [`GeneralRealPlan!T`](examples/packed.d). Allocate `plan.bins` complex outputs and `plan.scratchLength` complex values for scratch. Call `plan.forward(samples, bins, scratch)` and `plan.inverse(bins, restored, scratch)`. A forward-only caller can use the smaller `plan.forwardScratchLength`. Even lengths use a half-length complex transform. Odd lengths use the full length and preserve both parts of the last bin.
+
 `GeneralPlan!T` handles real and complex data with a fixed sample count. For complex data call `plan.forward(buffer, scratch)` or `plan.inverse(buffer, scratch)`. These overwrite the n-element buffer and require at least `plan.scratchLength` separate complex values. Real operations take a half spectrum and require `plan.realScratchLength` complex values. For odd n, keep both components of the last bin.
 
 ```d
@@ -42,7 +44,7 @@ void main() @safe
 }
 ```
 
-The general plan uses radix two for powers of two, mixed radix for other lengths factored by 2, 3 and 5, and Bluestein convolution otherwise. The one-off functions select the same algorithms and automatically use the packed real path for powers of two.
+The general plan uses radix two for powers of two, mixed radix for other lengths factored by 2, 3 and 5, and Bluestein convolution otherwise. The one-off functions select the same algorithms and automatically use the packed real path for every even length.
 
 ## Reuse storage at powers of two
 

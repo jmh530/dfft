@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added `GeneralRealPlan!T` and packed even-length execution in `rfft` and `irfft`. Recombination now avoids intermediate overflow for large finite pairs while preserving equal subnormal values.
 - Extended `fft`, `inverseFft`, `rfft` and `irfft` to arbitrary positive lengths. Odd real spectra retain the final bin's imaginary component.
 - Added `GeneralPlan!T` with reusable caller scratch, mixed-radix butterflies for factors 2, 3 and 5, and Bluestein convolution for other lengths. The original power-of-two plans retain their storage contracts.
 

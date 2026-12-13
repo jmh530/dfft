@@ -12,8 +12,10 @@
 
 8. Added GeneralPlan and automatic arbitrary-length dispatch for the one-off functions. The [general-length study](../benchmarks/general.md) supports keeping mixed-radix execution for products of 2, 3 and 5 and using a pre-scaled Bluestein filter otherwise. Existing power-of-two plan storage and behavior are preserved.
 
+9. Use a dedicated GeneralRealPlan for repeated real transforms so GeneralPlan keeps its complex storage contract. Half-length packing improved even mixed-radix and Bluestein cases in the [real comparison](../benchmarks/general.md#packed-real-follow-up). Keep the full path for odd lengths. Scale large pairs before addition to avoid overflowing a representable average.
+
 ## Release scope and roadmap
 
 - **0.1.0 local tag**. Includes source, tests, examples, license and native documentation for contiguous power-of-two float/double complex and real transforms. Support the convenience calls and native plans. Mark the backend protocol and unordered operations provisional. Keep the local comparison sources and all third-party checkouts out of a published artifact pending the [licensing review](licensing.md).
-- **Next investigations**. Measure full radix-four and tiled layouts on other machines, add more platform CI, and evaluate a supplied plan-storage constructor only with a safe lifetime model. Evaluate half-size packing for even non-power lengths and reducing convolution padding. Benchmark an optional Mir gather adapter before committing to public stride semantics. Consider batch and multidimensional APIs after the one-dimensional workspace contract settles.
+- **Next investigations**. Measure full radix-four and tiled layouts on other machines, add more platform CI, and evaluate a supplied plan-storage constructor only with a safe lifetime model. Investigate reducing convolution padding. Benchmark an optional Mir gather adapter before committing to public stride semantics. Consider batch and multidimensional APIs after the one-dimensional workspace contract settles.
 - **Maintainer decisions**. Choose the publication name and repository, decide whether to stabilize the backend protocol and whether to distribute any backend or linked comparison. No system installation or downstream dependency change is needed. Retain the earlier draft messages as historical records, not as existing dfft commits.

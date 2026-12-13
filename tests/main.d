@@ -259,10 +259,12 @@ private void generalCases(T)() @safe
     auto scratch = new Z[50_000];
     foreach (n; [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 18, 21, 25, 27, 30,
                  32, 45, 49, 64, 75, 81, 97, 121, 125, 150, 225, 240, 257, 1000,
-                 1023, 3000, 8191, 8192, 10007, 3])
+                 1023, 194, 196, 3000, 8186, 8191, 8192, 10007, 3])
     {
         auto plan = GeneralPlan!T(n);
         auto copy = plan;
+        auto realPlan = GeneralRealPlan!T(n);
+        assert(realPlan.length == n && realPlan.bins == plan.bins);
         assert(plan.length == n && plan.bins == n / 2 + 1);
         assert(plan.realScratchLength == n + plan.scratchLength);
         auto input = new Z[n], samples = new T[n];
@@ -285,15 +287,19 @@ private void generalCases(T)() @safe
             auto realInput = samples.dup;
             plan.forwardReal(samples, bins, scratch);
             assert(samples == realInput);
-            // Power-of-two one-offs use a packed transform with different rounding.
-            auto packed = rfft(samples);
+            // Compare packed execution with a full-length complex transform.
+            auto packed = new Z[realPlan.bins];
+            realPlan.forward(samples, packed, scratch[0 .. realPlan.forwardScratchLength]);
+            assert(samples == realInput && packed == rfft(samples));
             foreach (k, z; bins) assert(abs(z - packed[k]) <= tol * n);
             assert(bins[0].im == 0);
             if (n % 2 == 0) assert(bins[$-1].im == 0);
             auto originalBins = bins.dup;
             copy.inverseReal(bins, restored, scratch);
             assert(bins == originalBins);
-            auto unpacked = irfft(bins, n);
+            auto unpacked = new T[n];
+            realPlan.inverse(bins, unpacked, scratch[0 .. realPlan.scratchLength]);
+            assert(bins == originalBins && unpacked == irfft(bins, n));
             foreach (i, v; restored) assert(abs(v - unpacked[i]) <= tol);
             foreach (k; 0 .. n)
             {
@@ -368,5 +374,77 @@ private void generalCases(T)() @safe
         assertThrown!AssertError(plan.inverse(x[0 .. 7], x[6 .. 22]));
         assertThrown!AssertError(plan.forwardReal(y[], x[0 .. 4], x[]));
         assertThrown!AssertError(plan.inverseReal(x[0 .. 4], y[], x[4 .. $]));
+    }
+}
+
+@safe unittest
+{
+    import std.exception : assertThrown;
+    alias Plan = GeneralRealPlan!double;
+    assertThrown(Plan(0));
+    assert(!Plan.supports(size_t.max));
+    assert(Plan(8).forwardScratchLength == 0);
+    assert(Plan(6).forwardScratchLength == 3);
+    assert(Plan(6).scratchLength == 6);
+    assert(Plan(14).forwardScratchLength == 16);
+    assert(Plan(14).scratchLength == 23);
+
+    // Arbitrary bins, including ignored imaginary DC and Nyquist.
+    foreach (n; [6, 10, 12, 14, 28, 30, 98])
+    {
+        auto p = Plan(n);
+        auto copy = p;
+        auto full = new Sample[n];
+        foreach (i, ref z; full[0 .. p.bins]) z = Sample(i % 7 - 3.0, i % 11 - 2.0);
+        auto work = new Sample[p.scratchLength + 1];
+        work[$-1] = Sample(11, 7);
+        auto y = new double[n];
+        copy.inverse(full[0 .. p.bins], y, work);
+        assert(work[$-1] == Sample(11, 7));
+        full[0].im = full[n/2].im = 0;
+        foreach (i; p.bins .. n) full[i] = conj(full[n-i]);
+        foreach (i, v; y) assert(abs(v - direct(full, i, true).re) < 1e-13);
+    }
+}
+
+// Recombining reflected pairs must not overflow on a finite impulse
+// or flush two identical subnormal components by halving too early.
+@safe unittest
+{
+    import std.meta : AliasSeq;
+    static foreach (T; AliasSeq!(float, double))
+    {{
+        foreach (n; [6, 8, 10])
+        {
+            auto x = new T[n];
+            x[] = 0;
+            foreach (amplitude; [T.max * T(0.75), T.min_normal * T.epsilon])
+            {
+                x[0] = amplitude;
+                foreach (z; rfft(x)) assert(z == Complex!T(amplitude, 0));
+            }
+            auto bins = new Complex!T[n/2+1];
+            bins[] = Complex!T(0, 0);
+            bins[0].re = bins[$-1].re = T.max;
+            foreach (i, v; irfft(bins, n))
+                assert(abs(v / T.max - (i % 2 ? T(0) : T(2) / n)) <= T.epsilon);
+        }
+    }}
+}
+
+@system unittest
+{
+    import std.exception : assertThrown;
+    import core.exception : AssertError;
+    version (assert)
+    {
+        auto p = GeneralRealPlan!double(14);
+        double[14] x;
+        Sample[8] bins;
+        Sample[23] scratch;
+        assertThrown!AssertError(p.forward(x[], bins[], scratch[0 .. 15]));
+        assertThrown!AssertError(p.inverse(bins[], x[], scratch[0 .. 22]));
+        assertThrown!AssertError(p.forward(x[], scratch[0 .. 8], scratch[]));
+        assertThrown!AssertError(p.inverse(scratch[0 .. 8], x[], scratch[]));
     }
 }

@@ -50,3 +50,31 @@ sed 's/if (smooth(n))/if (false)/' source/dfft.d >build/chirp.d
 "$L" "${flags[@]}" -of=build/chirp benchmarks/general.d build/chirp.d
 taskset -c 2 build/chirp
 ```
+
+## Packed real follow-up
+
+[packed.d](packed.d) compares the full complex path in GeneralPlan with GeneralRealPlan. The latter packs even inputs and delegates odd lengths to the full path. For a fixed sample count and precision, both paths read the same samples and inverse bins. This is a comparison of warmed plan execution. It excludes construction, one-off allocation and initial correctness checks.
+
+Median double times in microseconds on the same host with LDC 1.43.0. Each row lists full then packed times. See [Windows](results/packed-win.csv) and [Ubuntu](results/packed-linux.csv) for float results, minima, maxima and minimum required complex scratch counts.
+
+| Length | Platform | Forward full / packed | Inverse full / packed |
+|---:|---|---:|---:|
+| 3,000 | Windows | 37.70 / 19.30 | 39.87 / 20.26 |
+| 3,000 | Ubuntu | 25.92 / 13.32 | 27.58 / 14.36 |
+| 8,186 | Windows | 399.24 / 175.94 | 404.41 / 179.06 |
+| 8,186 | Ubuntu | 289.66 / 129.30 | 295.56 / 132.86 |
+
+At 3,000 samples the mixed-radix forward scratch requirement fell from 6,000 complex values to 1,500. A single workspace for both directions fell to 3,000. At 8,186 the inner length 4,093 requires Bluestein. Scratch fell from 24,570 to 8,192 for forward or 12,285 for both. Length 97 is an odd control, where the two plans use the same algorithm.
+
+One warmup and nine timed batches rotate through four operations, each with max(4, floor(65536/n)) calls. The driver consumes a rotating result and checks for zero thread-local D GC bytes. Each run uses LCG seed 4729. The largest relative L2 differences between half spectra were 3.58e−7 for float and 7.66e−16 for double. Maximum packed round-trip absolute errors were below 8.35e−7 and 1.89e−15. The unit tests independently check arbitrary inverse spectra and direct sums. They also cover a large impulse at index zero that overflowed during pair recombination before the fix.
+
+```bash
+"$L" -O3 -release -mcpu=native -enable-inlining -boundscheck=on -Isource \
+    -of=build/packed benchmarks/packed.d source/dfft.d
+taskset -c 2 build/packed
+```
+
+```powershell
+& $L -O3 -release -mcpu=native -enable-inlining -boundscheck=on -Isource '-of=build/packed.exe' benchmarks/packed.d source/dfft.d
+./build/packed.exe
+```
