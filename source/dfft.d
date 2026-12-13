@@ -16,7 +16,14 @@ private Complex!T phase(T)(size_t k, size_t n) @safe pure nothrow @nogc
 {
     import std.math : PI, cos, sin;
     if (!k) return Complex!T(1, 0);
+    if (2 * k == n) return Complex!T(-1, 0);
     if (4 * k == n) return Complex!T(0, -1);
+    if (4 * k > n)
+    {
+        // Reflect the second quadrant without rounding an odd half period.
+        const angle = cast(double) PI * (n - 2*k) / n;
+        return Complex!T(cast(T) -cos(angle), cast(T) -sin(angle));
+    }
     const angle = 2 * cast(double) PI * k / n;
     return Complex!T(cast(T) cos(angle), cast(T) -sin(angle));
 }
@@ -432,15 +439,296 @@ struct RealPlan(T)
     }
 }
 
+/++
+Reusable native plan for any positive length that fits the required arrays.
+Copies share read-only tables. Each execution borrows disjoint caller buffers.
+Params:
+    T = float or double.
++/
+struct GeneralPlan(T)
+    if (scalar!T)
+{
+    private alias Z = Complex!T;
+    private size_t n;
+    private Radix2!T radix;
+    private Z[] roots; // Mixed-radix roots or Bluestein chirp.
+    private Z[] kernel; // Pretransformed convolution kernel.
+    @disable this();
+
+    private static bool smooth(size_t length) @safe pure nothrow @nogc
+    {
+        static foreach (p; [2, 3, 5])
+            while (length % p == 0) length /= p;
+        return length == 1;
+    }
+
+    // Return the convolution size, or zero if its next power of two
+    // would exceed the space left after reserving n real-transform pairs.
+    private static size_t padding(size_t length) @safe pure nothrow @nogc
+    {
+        size_t m = 1;
+        while (m < 2 * length - 1)
+        {
+            if (m > (size_t.max / Z.sizeof - length) / 2) return 0;
+            m *= 2;
+        }
+        return m;
+    }
+
+    /++ Params:
+            length = Proposed number of time samples.
+        Returns: Whether plan and scratch array lengths are representable,
+            without checking available memory.
+    +/
+    static bool supports(size_t length) @safe pure nothrow @nogc
+    {
+        if (!length || length > size_t.max / Z.sizeof) return false;
+        if (Radix2!T.supports(length)) return true;
+        if (smooth(length)) return length <= size_t.max / Z.sizeof / 2;
+        return padding(length) != 0;
+    }
+
+    /++ Params:
+            length = Positive number of samples, including one.
+        Returns: A fixed-length native plan with GC-owned tables.
+        Throws: Exception for zero or an unrepresentable length.
+    +/
+    this(size_t length) @safe
+    {
+        enforce(supports(length), "Unsupported general FFT length");
+        n = length;
+        if (Radix2!T.supports(n))
+        {
+            radix = Radix2!T(n);
+            return;
+        }
+        roots = new Z[n];
+        if (smooth(n))
+        {
+            foreach (i, ref z; roots)
+                z = i <= n / 2 ? phase!T(i, n) : conj(roots[n-i]);
+            return;
+        }
+
+        // 2jk = j² + k² - (j-k)² turns the DFT into a convolution.
+        // Accumulate i² mod 2n by odd differences, avoiding i*i overflow
+        // and the loss of low phase bits in trigonometric reduction.
+        const m = padding(n);
+        radix = Radix2!T(m);
+        kernel = new Z[m];
+        kernel[] = Z(0, 0);
+        size_t square;
+        foreach (i, ref z; roots)
+        {
+            z = square <= n ? phase!T(square, 2*n) : conj(phase!T(2*n-square, 2*n));
+            kernel[i] = conj(z);
+            if (i) kernel[m-i] = kernel[i];
+            square += 2*i + 1;
+            if (square >= 2*n) square -= 2*n;
+        }
+        radix.unordered!false(kernel);
+        // Fold the convolution's power-of-two normalization into the
+        // cached filter. Delaying it until after the inverse can overflow
+        // even for an isolated impulse with representable output bins.
+        const scale = T(1) / cast(T)m;
+        foreach (ref z; kernel) z *= scale;
+    }
+
+    /// Returns: The number of complex or real time samples.
+    @property size_t length() const @safe pure nothrow @nogc { return n; }
+
+    /// Returns: Minimum complex scratch elements for forward or inverse.
+    @property size_t scratchLength() const @safe pure nothrow @nogc
+    {
+        return kernel.length ? kernel.length : roots.length;
+    }
+
+    // Split by sample index modulo r. Each child computes one strided
+    // subsequence into a contiguous segment. Combine at fixed k in place.
+    private void mixed(scope const(Z)[] src, size_t stride, scope Z[] dst)
+        const @safe pure nothrow @nogc
+    {
+        const r = dst.length % 2 == 0 ? 2 : dst.length % 3 == 0 ? 3 : 5;
+        const m = dst.length / r;
+        foreach (j; 0 .. r)
+        {
+            if (m == 1) dst[j] = src[j * stride];
+            else mixed(src[j * stride .. $], stride * r, dst[j*m .. (j+1)*m]);
+        }
+        foreach (k; 0 .. m)
+        {
+            const step = k * stride;
+            const a = dst[k];
+            const b = dst[k+m] * roots[step];
+            if (r == 2)
+            {
+                dst[k] = a + b;
+                dst[k+m] = a - b;
+                continue;
+            }
+            const c = dst[k+2*m] * roots[2*step];
+            if (r == 3)
+            {
+                const center = a - (b + c) * T(0.5);
+                const delta = (b - c) * roots[n/3].im;
+                const turn = Z(-delta.im, delta.re);
+                dst[k] = a + (b + c);
+                dst[k+m] = center + turn;
+                dst[k+2*m] = center - turn;
+                continue;
+            }
+            const d = dst[k+3*m] * roots[3*step];
+            const e = dst[k+4*m] * roots[4*step];
+            dst[k] = a + (b + e) + (c + d);
+            // Pair conjugate fifth roots for output indices q and 5-q.
+            static foreach (q; 1 .. 3)
+            {{
+                const w = roots[q * (n/5)], v = roots[2*q * (n/5)];
+                const center = a + (b + e) * w.re + (c + d) * v.re;
+                const delta = (b - e) * w.im + (c - d) * v.im;
+                const turn = Z(-delta.im, delta.re);
+                dst[k+q*m] = center + turn;
+                dst[k+(5-q)*m] = center - turn;
+            }}
+        }
+    }
+
+    private void run(bool inverse)(scope Z[] x, scope Z[] work)
+        const @safe pure nothrow @nogc
+    {
+        if (!roots.length)
+            radix.execute!inverse(x, x);
+        else
+        {
+            static if (inverse)
+                foreach (ref z; x) z = conj(z);
+            if (!kernel.length)
+            {
+                mixed(x, 1, work[0 .. n]);
+                x[] = work[0 .. n];
+            }
+            else
+            {
+                auto padded = work[0 .. kernel.length];
+                foreach (i, z; x) padded[i] = z * roots[i];
+                padded[n .. $] = Z(0, 0);
+                radix.unordered!false(padded);
+                foreach (i, ref z; padded) z *= kernel[i];
+                radix.unordered!true(padded);
+                foreach (i, ref z; x) z = padded[i] * roots[i];
+            }
+            static if (inverse)
+                foreach (ref z; x) z = conj(z);
+        }
+        static if (inverse)
+        {
+            const scale = T(1) / cast(T)n;
+            foreach (ref z; x) z *= scale;
+        }
+    }
+
+    /++ Params:
+            buffer = n complex samples overwritten with unscaled negative-exponent bins, DC first.
+            scratch = At least scratchLength disjoint complex elements. Contents may change.
+        Returns: No value. The caller retains both buffers.
+    +/
+    void forward(scope Z[] buffer, scope Z[] scratch) const @safe pure nothrow @nogc
+    in (n && buffer.length == n && scratch.length >= scratchLength)
+    in (disjoint(buffer, scratch))
+    {
+        run!false(buffer, scratch);
+    }
+
+    ///
+    @safe unittest
+    {
+        auto plan = GeneralPlan!double(3);
+        Sample[3] x, work;
+        x[] = Sample(1, 0);
+        plan.forward(x[], work[]);
+        assert(x[0] == Sample(3, 0));
+    }
+
+    /++ Params:
+            buffer = n natural-order bins overwritten with complex samples after 1/n scaling.
+            scratch = At least scratchLength disjoint complex elements. Contents may change.
+        Returns: No value. The caller retains both buffers.
+    +/
+    void inverse(scope Z[] buffer, scope Z[] scratch) const @safe pure nothrow @nogc
+    in (n && buffer.length == n && scratch.length >= scratchLength)
+    in (disjoint(buffer, scratch))
+    {
+        run!true(buffer, scratch);
+    }
+
+    /// Returns: Number of nonnegative frequency bins, floor(n/2) + 1.
+    @property size_t bins() const @safe pure nothrow @nogc { return n / 2 + 1; }
+
+    /// Returns: Minimum scratch in complex elements for either real operation.
+    @property size_t realScratchLength() const @safe pure nothrow @nogc
+    {
+        return n + scratchLength;
+    }
+
+    /++ Params:
+            input = Exactly n real samples, preserved.
+            spectrum = Exactly bins complex outputs, unscaled, DC first.
+            scratch = At least realScratchLength complex values, overwritten.
+                All three slices must be disjoint.
+        Returns: No value. For odd n the final bin can be complex.
+    +/
+    void forwardReal(scope const(T)[] input, scope Z[] spectrum, scope Z[] scratch)
+        const @safe pure nothrow @nogc
+    in (n && input.length == n && spectrum.length == bins)
+    in (scratch.length >= realScratchLength && disjoint(spectrum, scratch))
+    {
+        auto x = scratch[0 .. n];
+        foreach (i, v; input) x[i] = Z(v, 0);
+        run!false(x, scratch[n .. $]);
+        spectrum[] = x[0 .. bins];
+        spectrum[0].im = 0;
+        if (n % 2 == 0) spectrum[$-1].im = 0;
+    }
+
+    /++ Params:
+            spectrum = Exactly bins complex values, preserved. Imaginary DC and
+                the imaginary Nyquist component for even n are ignored.
+            output = Exactly n reconstructed real samples with 1/n scaling.
+            scratch = At least realScratchLength complex values, overwritten.
+                All three slices must be disjoint.
+        Returns: No value. For odd n the entire final bin contributes.
+    +/
+    void inverseReal(scope const(Z)[] spectrum, scope T[] output, scope Z[] scratch)
+        const @safe pure nothrow @nogc
+    in (n && spectrum.length == bins && output.length == n)
+    in (scratch.length >= realScratchLength && disjoint(spectrum, scratch))
+    {
+        auto x = scratch[0 .. n];
+        x[0 .. bins] = spectrum[];
+        x[0].im = 0;
+        if (n % 2 == 0) x[n/2].im = 0;
+        foreach (i; bins .. n) x[i] = conj(x[n-i]);
+        run!true(x, scratch[n .. $]);
+        foreach (i, z; x) output[i] = z.re;
+    }
+}
+
 /++ Params:
         T = float or double.
-        input = Positive power-of-two slice of complex samples. Preserved.
+        input = Nonempty slice of complex samples. Preserved.
     Returns: A new Complex!T array of n unscaled bins, DC first.
     Throws: Exception for unsupported sizes.
 +/
 Complex!T[] fft(T)(scope const(Complex!T)[] input) @safe
     if (scalar!T)
 {
+    if (!ComplexPlan!T.supports(input.length))
+    {
+        auto general = GeneralPlan!T(input.length);
+        auto output = input.dup;
+        general.forward(output, new Complex!T[general.scratchLength]);
+        return output;
+    }
     auto plan = ComplexPlan!T(input.length);
     auto result = new Complex!T[plan.length];
     plan.forward(input, result);
@@ -449,13 +737,20 @@ Complex!T[] fft(T)(scope const(Complex!T)[] input) @safe
 
 /++ Params:
         T = float or double.
-        input = Positive power-of-two slice of natural-order complex bins. Preserved.
+        input = Nonempty slice of natural-order complex bins. Preserved.
     Returns: A new Complex!T array of n samples after normalized inversion.
     Throws: Exception for unsupported sizes.
 +/
 Complex!T[] inverseFft(T)(scope const(Complex!T)[] input) @safe
     if (scalar!T)
 {
+    if (!ComplexPlan!T.supports(input.length))
+    {
+        auto general = GeneralPlan!T(input.length);
+        auto output = input.dup;
+        general.inverse(output, new Complex!T[general.scratchLength]);
+        return output;
+    }
     auto plan = ComplexPlan!T(input.length);
     auto result = new Complex!T[plan.length];
     plan.inverse(input, result);
@@ -464,13 +759,20 @@ Complex!T[] inverseFft(T)(scope const(Complex!T)[] input) @safe
 
 /++ Params:
         T = float or double.
-        input = Positive power-of-two slice of real samples. Preserved.
+        input = Nonempty slice of real samples. Preserved.
     Returns: A new Complex!T array of floor(n/2)+1 unscaled bins, DC first.
     Throws: Exception for unsupported sizes.
 +/
 Complex!T[] rfft(T)(scope const(T)[] input) @safe
     if (scalar!T)
 {
+    if (!ComplexPlan!T.supports(input.length))
+    {
+        auto general = GeneralPlan!T(input.length);
+        auto output = new Complex!T[general.bins];
+        general.forwardReal(input, output, new Complex!T[general.realScratchLength]);
+        return output;
+    }
     auto plan = RealPlan!T(input.length);
     auto result = new Complex!T[plan.bins];
     plan.forward(input, result);
@@ -480,7 +782,7 @@ Complex!T[] rfft(T)(scope const(T)[] input) @safe
 /++ Params:
         T = float or double.
         input = Exactly floor(n/2)+1 nonnegative bins. Imaginary DC and Nyquist are ignored. Preserved.
-        n = Original positive power-of-two sample count.
+        n = Original positive sample count. For odd n the final bin is complex.
     Returns: A new T array of n samples after normalized inversion.
     Throws: Exception for unsupported sizes or inconsistent bin count.
 +/
@@ -488,6 +790,13 @@ T[] irfft(T)(scope const(Complex!T)[] input, size_t n) @safe
     if (scalar!T)
 {
     enforce(input.length == n / 2 + 1, "Incorrect half-spectrum length");
+    if (!ComplexPlan!T.supports(n))
+    {
+        auto general = GeneralPlan!T(n);
+        auto output = new T[general.length];
+        general.inverseReal(input, output, new Complex!T[general.realScratchLength]);
+        return output;
+    }
     auto plan = RealPlan!T(n);
     auto result = new T[plan.length];
     plan.inverse(input, result, new Complex!T[plan.scratchLength]);

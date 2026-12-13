@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Extended `fft`, `inverseFft`, `rfft` and `irfft` to arbitrary positive lengths. Odd real spectra retain the final bin's imaginary component.
+- Added `GeneralPlan!T` with reusable caller scratch, mixed-radix butterflies for factors 2, 3 and 5, and Bluestein convolution for other lengths. The original power-of-two plans retain their storage contracts.
+
 ## 0.1.0 (2026-12-13)
 
 The first release supports one-dimensional transforms of positive power-of-two lengths. The backend interface and unordered operations are experimental.

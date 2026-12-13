@@ -252,3 +252,121 @@ private enum Kind { random, tone, constant, alternating, sparse, large, small }
     assert(abs(bins[0].re - 16 * double.epsilon) <= double.epsilon);
     assert(abs(bins[4].re - 8) <= 16 * double.epsilon);
 }
+
+private void generalCases(T)() @safe
+{
+    alias Z = Complex!T;
+    auto scratch = new Z[50_000];
+    foreach (n; [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 18, 21, 25, 27, 30,
+                 32, 45, 49, 64, 75, 81, 97, 121, 125, 150, 225, 240, 257, 1000,
+                 1023, 3000, 8191, 8192, 10007, 3])
+    {
+        auto plan = GeneralPlan!T(n);
+        auto copy = plan;
+        assert(plan.length == n && plan.bins == n / 2 + 1);
+        assert(plan.realScratchLength == n + plan.scratchLength);
+        auto input = new Z[n], samples = new T[n];
+        auto bins = new Z[plan.bins], restored = new T[n];
+        const tol = 24 * T.epsilon * (1 + log2(real(n)));
+        foreach (pass; 0 .. 2)
+        {
+            foreach (i, ref z; input)
+            {
+                samples[i] = pass ? T(i == n-1) : T(i*53 % 97 - 48.0) / 48;
+                z = Z(samples[i], pass ? T(0) : T(i*17 % 61 - 30.0) / 30);
+            }
+            auto saved = input.dup;
+            auto forward = fft(input);
+            auto backward = inverseFft(input);
+            assert(input == saved);
+            copy.forward(input, scratch);
+            assert(input == forward);
+            plan.inverse(input, scratch);
+            auto realInput = samples.dup;
+            plan.forwardReal(samples, bins, scratch);
+            assert(samples == realInput);
+            // Power-of-two one-offs use a packed transform with different rounding.
+            auto packed = rfft(samples);
+            foreach (k, z; bins) assert(abs(z - packed[k]) <= tol * n);
+            assert(bins[0].im == 0);
+            if (n % 2 == 0) assert(bins[$-1].im == 0);
+            auto originalBins = bins.dup;
+            copy.inverseReal(bins, restored, scratch);
+            assert(bins == originalBins);
+            auto unpacked = irfft(bins, n);
+            foreach (i, v; restored) assert(abs(v - unpacked[i]) <= tol);
+            foreach (k; 0 .. n)
+            {
+                assert(abs(input[k] - saved[k]) < tol);
+                assert(abs(restored[k] - samples[k]) < tol);
+                if (pass) assert(abs(abs(forward[k]) - 1) < tol);
+                // Every small bin, plus boundary and interior bins for long transforms.
+                if (n > 257 && k != 0 && k != 1 && k != n/3 && k != n/2 && k != n-1)
+                    continue;
+                assert(abs(Wide(forward[k].re, forward[k].im) -
+                    direct(saved, k, false)) <= tol * n);
+                assert(abs(Wide(backward[k].re, backward[k].im) -
+                    direct(saved, k, true)) <= tol);
+            }
+            foreach (i, v; samples) input[i] = Z(v, 0);
+            foreach (k; 0 .. bins.length)
+                if (n <= 257 || k == 0 || k == n/3 || k == n/2)
+                    assert(abs(Wide(bins[k].re, bins[k].im) -
+                        direct(input, k, false)) <= tol * n);
+        }
+    }
+}
+
+@safe unittest
+{
+    generalCases!float();
+    generalCases!double();
+    // The last bin of an odd spectrum has a distinct conjugate partner.
+    Sample[3] bins = [Sample(0, 7), Sample(0, 0), Sample(0, 1)];
+    auto y = irfft(bins[], 5);
+    foreach (i, v; y) assert(abs(v + 0.4 * sin(4 * PI * i / 5)) < 1e-14);
+    assert(GeneralPlan!double(16).scratchLength == 0);
+    assert(GeneralPlan!double(15).scratchLength == 15);
+    assert(GeneralPlan!double(17).scratchLength == 64);
+}
+
+// A length-4093 impulse needs an 8192-point convolution. Its unscaled
+// inverse would overflow even though the requested DFT is constant.
+@safe unittest
+{
+    import std.meta : AliasSeq;
+    static foreach (T; AliasSeq!(float, double))
+    {{
+        auto x = new Complex!T[4093];
+        x[] = Complex!T(0, 0);
+        const amplitude = T.max / 1024;
+        x[0] = Complex!T(amplitude, 0);
+        foreach (z; fft(x))
+        {
+            assert(abs(z.re / amplitude - 1) < 32 * T.epsilon);
+            assert(abs(z.im / amplitude) < 32 * T.epsilon);
+        }
+    }}
+}
+
+@system unittest
+{
+    import std.exception : assertThrown;
+    import core.exception : AssertError;
+    assertThrown(GeneralPlan!double(0));
+    assertThrown(GeneralPlan!double(size_t.max));
+    assertThrown(fft(new Sample[0]));
+    assertThrown(rfft(new double[0]));
+    assertThrown(irfft(new Sample[1], 0));
+    assert(!GeneralPlan!float.supports(size_t.max / Complex!float.sizeof));
+    version (assert)
+    {
+        auto plan = GeneralPlan!double(7);
+        Sample[23] x;
+        double[7] y;
+        assertThrown!AssertError(plan.forward(x[0 .. 7], x[7 .. 22]));
+        assertThrown!AssertError(plan.inverse(x[0 .. 7], x[6 .. 22]));
+        assertThrown!AssertError(plan.forwardReal(y[], x[0 .. 4], x[]));
+        assertThrown!AssertError(plan.inverseReal(x[0 .. 4], y[], x[4 .. $]));
+    }
+}

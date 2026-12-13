@@ -1,6 +1,6 @@
 # dfft
 
-One-dimensional Fourier transforms for D, using Phobos only. The native implementation accepts **positive powers of two**, including 1, and preserves `float` or `double` precision. In [0.1.0](CHANGELOG.md), the backend interface and unordered operations are experimental.
+One-dimensional Fourier transforms for D, using Phobos only. The development version accepts **any positive transform length** that fits the required storage and preserves `float` or `double` precision. The [0.1.0 release](CHANGELOG.md) supports powers of two. The backend interface and unordered operations remain experimental.
 
 ## Try it
 
@@ -21,7 +21,30 @@ Use `fft` and `inverseFft` on slices of `std.complex.Complex!T` for full spectra
 
 Run `dub build` and `dub test` from this directory. For a local consumer add `"dependencies": {"dfft": {"path": "../dfft"}}` to a sibling package's dub.json. [Complete example](examples/basic.d) and [tested compiler commands](benchmarks/README.md).
 
-## Reuse storage
+## Reuse storage at arbitrary lengths
+
+`GeneralPlan!T` handles real and complex data with a fixed sample count. For complex data call `plan.forward(buffer, scratch)` or `plan.inverse(buffer, scratch)`. These overwrite the n-element buffer and require at least `plan.scratchLength` separate complex values. Real operations take a half spectrum and require `plan.realScratchLength` complex values. For odd n, keep both components of the last bin.
+
+```d
+import dfft;
+import std.math : abs;
+
+void main() @safe
+{
+    double[7] x = [1, 0, 2, 0, -1, 0, 3];
+    auto plan = GeneralPlan!double(x.length);
+    auto scratch = new Sample[plan.realScratchLength];
+    auto bins = new Sample[plan.bins];
+    double[7] restored;
+    plan.forwardReal(x[], bins, scratch);
+    plan.inverseReal(bins, restored[], scratch);
+    foreach (i, v; restored) assert(abs(v - x[i]) < 1e-12);
+}
+```
+
+The general plan uses radix two for powers of two, mixed radix for other lengths factored by 2, 3 and 5, and Bluestein convolution otherwise. The one-off functions select the same algorithms and automatically use the packed real path for powers of two.
+
+## Reuse storage at powers of two
 
 ```d
 import dfft;
@@ -48,11 +71,11 @@ void main() @safe
 
 `Sample` aliases `Complex!double` and `FftPlan` aliases `ComplexPlan!double`. Use `ComplexPlan!float` or `RealPlan!float` for single precision. Plans own GC-managed tables. Native copies share those read-only tables. Execution is `@safe pure nothrow @nogc`, with no heap allocation. Use separate mutable buffers per concurrent call and share an immutable plan. No calls retain sample storage.
 
-The forward sum uses exp(−2πijk/n) with DC first. Inversion uses the opposite sign and divides by n. A real spectrum has `floor(n/2)+1` bins. Negative frequencies follow by conjugation. Imaginary DC and Nyquist components are ignored on inverse. Forward real execution uses the destination as workspace. Inverse needs at least `floor(n/2)` caller-supplied complex elements. Complex execution requires no separate scratch.
+The forward sum uses exp(−2πijk/n) with DC first. Inversion uses the opposite sign and divides by n. A real spectrum has `floor(n/2)+1` bins. Negative frequencies follow by conjugation. Imaginary DC and Nyquist components are ignored on inverse. `RealPlan` uses the forward destination as workspace and needs `floor(n/2)` complex values for inversion. Native `ComplexPlan` requires no separate scratch.
 
-Pass exact contiguous shapes and disjoint slices to multi-buffer calls. Only the single-buffer complex overloads allow aliasing. Check `ComplexPlan!T.supports(n)` before construction for dynamic lengths. Unsupported lengths and inconsistent one-off inverse shapes throw `Exception`. Reusable plan shape and overlap requirements are preconditions. Contract checks can disappear in release builds. Validate untrusted sizes before slicing. There is no implicit padding, cropping or range conversion.
+Pass exact contiguous shapes and disjoint slices to multi-buffer calls. Only the single-buffer complex overloads allow aliasing. Check `GeneralPlan!T.supports(n)` or `ComplexPlan!T.supports(n)` before construction for dynamic lengths. Unsupported lengths and inconsistent one-off inverse shapes throw `Exception`. Reusable plan shape and overlap requirements are preconditions. Contract checks can disappear in release builds. Validate untrusted sizes before slicing. There is no implicit padding, cropping or range conversion.
 
-For a convolution or power spectrum that never indexes by frequency, use `forwardUnordered` and `inverseUnordered` together with the same plan. Never serialize that bin order or mix it with ordinary bins. See [paired autocovariance](benchmarks/lags.d). Inputs need enough headroom for unscaled intermediate sums.
+For a convolution or power spectrum that never indexes by frequency, use `ComplexPlan` with `forwardUnordered` and `inverseUnordered` together with the same plan. Never serialize that bin order or mix it with ordinary bins. See [paired autocovariance](benchmarks/lags.d). Inputs need enough headroom for unscaled intermediate sums.
 
 ## Status and provenance
 
