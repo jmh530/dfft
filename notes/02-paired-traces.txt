@@ -1,0 +1,7 @@
+Validate pooled autocovariances with paired real traces
+
+Pack two real traces into one complex input and compare every retained
+lag with direct products. Preserve the earlier CmdStanD measurements
+against FFTW and distinguish them from standalone transform timings.
+
+AI-Assisted-By: Codex (GPT-6.3 Astra Medium)

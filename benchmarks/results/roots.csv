@@ -1,0 +1,7 @@
+type,n,recurrence_max_power_error,native_max_power_error,real_mant_dig
+float,1024,1.03902e-05,4.295894e-07,64
+float,16384,5.141841e-05,5.992404e-07,64
+float,262144,8.118736e-05,6.075972e-07,64
+double,1024,3.652634e-14,6.661338e-16,64
+double,16384,6.805667e-13,8.881784e-16,64
+double,262144,1.240641e-11,1.110223e-15,64
