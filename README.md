@@ -79,6 +79,13 @@ Pass exact contiguous shapes and disjoint slices to multi-buffer calls. Only the
 
 For a convolution or power spectrum that never indexes by frequency, use `ComplexPlan` with `forwardUnordered` and `inverseUnordered` together with the same plan. Never serialize that bin order or mix it with ordinary bins. See [paired autocovariance](benchmarks/lags.d). Inputs need enough headroom for unscaled intermediate sums.
 
+## Signal and statistics examples
+
+- [One-sided periodogram](examples/periodogram.d) reuses a forward-only workspace and checks the power in the last bin for both odd and even sample counts.
+- [Histogram smoothing](examples/smoothing.d) uses zero padding to keep both tails of a linear convolution. It converts probability mass to density and checks the integral.
+
+Run either example from the package root with DMD, for example `dmd -i -Isource -run examples/periodogram.d`.
+
 ## Status and provenance
 
 Codex generated the standalone implementation under the direction of [John Michael Hall](https://github.com/jmh530). Contributors license their original dfft contributions under [BSD-3-Clause](LICENSE) to the extent they hold copyright in them. The extracted FFT kernel retains the CmdStanD contributors’ copyright notice.
