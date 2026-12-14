@@ -24,6 +24,8 @@
 
 14. Use an in-place 8×8 transpose for bit reversal at lengths of 64 and above. Unroll only the inner loop. Retain the original counter for shorter buffers. The [paired study](../benchmarks/reorder.md) includes the unchanged unordered path as a control and updates external comparisons for arbitrary lengths.
 
+15. Keep split-chain pairing downstream. The local DPosterior tree now has optional FFT storage. A [two-build comparison](../benchmarks/downstream.md) retained its estimator code and direct fallback. The dfft adapter improved all five trending diagnostic medians without increasing the workspace array payload.
+
 ## Release scope and roadmap
 
 - **0.1.0 local tag**. Includes source, tests, examples, license and native documentation for contiguous power-of-two float/double complex and real transforms. Support the convenience calls and native plans. Mark the backend protocol and unordered operations provisional. Keep the local comparison sources and all third-party checkouts out of a published artifact pending the [licensing review](licensing.md).
