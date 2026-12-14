@@ -75,7 +75,26 @@ The layout holds sizes only. Initialize the tables once, then pass them unchange
 
 For complex data use `GeneralPlan!T.requirements(n)`, then `layout.forward(tables, buffer, work)` and `layout.inverse(tables, buffer, work)` in place. Its `bins` counts the full spectrum. Use the real layout for half spectra. The existing allocating constructors and convenience functions remain available.
 
-[Reusable stack storage](examples/storage.d) · [Phobos Mallocator, an arena and C malloc/free](examples/allocators.d) · [Storage costs](benchmarks/storage.md)
+### Choose how to allocate
+
+For repeated transforms at one length, start with a GC-managed plan and allocate the buffers once. If you need control over table storage too, use a layout. Each example calls the FFT from an `@nogc` function.
+
+| Storage choice | Runnable example |
+| --- | --- |
+| GC-managed plan and buffers | [Reuse one real plan across frames](examples/packed.d) or [allocate only forward scratch](examples/periodogram.d) |
+| Small fixed-size stack arrays | [Compute counts at compile time and keep setup and execution `@nogc`](examples/storage.d) |
+| Phobos `std.experimental.allocator` | [Pass either `Mallocator.instance` or an `InSituRegion` to the same complex FFT helper](examples/allocators.d) |
+| C `malloc` and `free` | [Allocate real and complex arrays separately](examples/malloc.d) or [split one allocation for a complex FFT](examples/allocators.d) |
+| Existing buffers shared across lengths | [Size each buffer once and rebuild tables when the length changes](examples/workspace.d) |
+
+For several lengths, take the maximum of **each** count across the layouts. A shorter transform can need more scratch than a longer power of two. See [storage costs](benchmarks/storage.md) for measured examples.
+
+Run any example from the repository root with DMD or LDC.
+
+```sh
+dmd -i -Isource -run examples/malloc.d
+ldc2 -i -Isource -run examples/allocators.d
+```
 
 ## Reuse storage at powers of two
 
