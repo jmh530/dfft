@@ -136,6 +136,20 @@ For a convolution or power spectrum that never indexes by frequency, use `Comple
 
 Run either example from the package root with DMD, for example `dmd -i -Isource -run examples/periodogram.d`.
 
+## Run the regression suite
+
+From the repository root, pass one or more compiler names or quoted executable paths to the [test runner](tests/run.d). For example, with both compilers on PATH run
+
+```sh
+dmd -run tests/run.d dmd ldc2
+```
+
+For each compiler the runner executes the unit tests with default settings and with `-preview=dip1000`. It keeps DIP1000 enabled for the optimized [direct DFT comparison](tests/sweep.d) and every D program in `examples/`. The first failed build or check stops the run with a nonzero exit status.
+
+The comparison checks every real and complex forward bin and the normalized round trip for lengths 1 through 513 in both precisions. It reports the largest forward error divided by length and the largest absolute round-trip error. Both must stay below 100 times the scalar type's epsilon for these signals.
+
+The unit tests check that initializing caller-owned tables and reusing plans and layouts leave the current thread's GC allocation count unchanged. This counter excludes C heap allocations. The [allocator example](examples/allocators.d) also exhausts a small region during setup and verifies that a subsequent transform can reuse the space.
+
 ## Status and provenance
 
 Codex generated the standalone implementation under the direction of [John Michael Hall](https://github.com/jmh530). Contributors license their original dfft contributions under [BSD-3-Clause](LICENSE) to the extent they hold copyright in them. The extracted FFT kernel retains the CmdStanD contributors’ copyright notice.

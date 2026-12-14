@@ -681,6 +681,62 @@ private void checkLayouts(T)() @safe
     checkLayouts!double();
 }
 
+// Keep plan construction and caller allocations outside the measured region.
+private void checkAllocations(T)()
+{
+    import core.memory : GC;
+    alias Z = Complex!T;
+    foreach (n; [1, 16, 21, 22, 97])
+    {
+        auto cp = GeneralPlan!T(n);
+        auto rp = GeneralRealPlan!T(n);
+        const c = GeneralPlan!T.requirements(n);
+        const r = GeneralRealPlan!T.requirements(n);
+        auto ct = new Z[c.tableLength], rt = new Z[r.tableLength];
+        auto x = new Z[n], y = new T[n], bins = new Z[r.bins];
+        auto work = new Z[max(cp.realScratchLength, rp.scratchLength)];
+        const before = GC.allocatedInCurrentThread;
+        c.initialize(ct);
+        r.initialize(rt);
+        foreach (pass; 0 .. 3)
+        {
+            x[] = Z(0, 0);
+            y[] = 0;
+            x[pass % n] = Z(1, 0);
+            y[pass % n] = 1;
+            cp.forward(x, work);
+            cp.inverse(x, work);
+            cp.forwardReal(y, bins, work);
+            cp.inverseReal(bins, y, work);
+            rp.forward(y, bins, work);
+            rp.inverse(bins, y, work);
+            c.forward(ct, x, work);
+            c.inverse(ct, x, work);
+            r.forward(rt, y, bins, work);
+            r.inverse(rt, bins, y, work);
+            assert(abs(x[pass % n].re - 1) < 100 * T.epsilon);
+            assert(abs(y[pass % n] - 1) < 100 * T.epsilon);
+        }
+        assert(GC.allocatedInCurrentThread == before);
+        if (ComplexPlan!T.supports(n))
+        {
+            auto power = ComplexPlan!T(n);
+            auto packed = RealPlan!T(n);
+            auto destination = new Z[n];
+            const start = GC.allocatedInCurrentThread;
+            foreach (pass; 0 .. 3)
+                exercise(power, packed, x, destination, y);
+            assert(GC.allocatedInCurrentThread == start);
+        }
+    }
+}
+
+@system unittest
+{
+    checkAllocations!float();
+    checkAllocations!double();
+}
+
 @system unittest
 {
     version (assert)

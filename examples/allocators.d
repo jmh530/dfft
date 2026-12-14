@@ -57,6 +57,13 @@ private bool withMalloc(ComplexLayout!double layout) @system nothrow @nogc
 
 int main() @system @nogc
 {
+    // Seven samples need three arrays of seven. Exhaust the region on
+    // scratch, then reuse the entire region for three arrays of five.
+    InSituRegion!(15 * Sample.sizeof, Sample.alignof) small;
+    if (withAllocator(small, GeneralPlan!double.requirements(7))
+        || !withAllocator(small, GeneralPlan!double.requirements(5)))
+        return 1;
+
     InSituRegion!16384 arena;
     foreach (n; [1, 7, 16, 17, 97, 240])
     {
