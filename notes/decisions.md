@@ -30,6 +30,17 @@
 
 ## Release scope and roadmap
 
+- **0.2.0 native archive**. Include the convenience calls, native plans and layouts for arbitrary lengths. The [design and extension contract](design.md), [CmdStanD history](cmdstand-messages.txt), [performance studies](../benchmarks/README.md), [storage measurements](../benchmarks/storage.md), [paired autocovariance](../benchmarks/lags.d) and [licensing review](licensing.md) stay in the checkout. Git archive excludes the benchmark and notes directories. This does not filter a clone or a publication of the repository itself.
 - **0.1.0 local tag**. Includes source, tests, examples, license and native documentation for contiguous power-of-two float/double complex and real transforms. Support the convenience calls and native plans. Mark the backend protocol and unordered operations provisional. Keep the local comparison sources and all third-party checkouts out of a published artifact pending the [licensing review](licensing.md).
 - **Next investigations**. Measure the paired stages and tiled layouts on other machines and add more platform CI. Benchmark an optional Mir gather adapter before committing to public stride semantics. Consider batch and multidimensional APIs after the one-dimensional workspace contract settles.
 - **Maintainer decisions**. Choose the publication name and repository, decide whether to stabilize the backend protocol and whether to distribute any backend or linked comparison. No system installation or downstream dependency change is needed. Retain the earlier draft messages as historical records, not as existing dfft commits.
+
+### Build the native archive
+
+From the reviewed 0.2.0 commit, run the following command with an existing `build` directory.
+
+```sh
+git archive --format=zip --prefix=dfft-0.2.0/ --output=build/dfft-0.2.0.zip HEAD
+```
+
+Check the extracted root for exactly `source/`, `tests/`, `examples/`, `dub.json`, `README.md`, `CHANGELOG.md` and `LICENSE`. Verify local Markdown links, run the README regression command in the extracted directory and build a sibling DUB consumer against that directory in release mode.

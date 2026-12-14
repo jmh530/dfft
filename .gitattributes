@@ -1,1 +1,7 @@
 *.sh text eol=lf
+
+# Native source archives omit repository metadata and local studies.
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/benchmarks export-ignore
+/notes export-ignore
