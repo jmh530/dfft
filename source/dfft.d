@@ -423,10 +423,18 @@ struct ComplexPlan(T, Backend = Radix2!T)
     }
 }
 
-private bool disjoint(T)(scope const(T)[] a, scope const(T)[] b) @safe pure nothrow @nogc
+private bool disjoint(T, U)(scope const(T)[] a, scope const(U)[] b) @safe pure nothrow @nogc
 {
     import std.array : overlap;
-    return !overlap(a, b).length;
+    if (!a.length || !b.length) return true;
+    static if (is(T == U))
+        return !overlap(a, b).length;
+    else
+    {
+        // CTFE disallows reinterpreting a real array as complex or vice versa.
+        if (__ctfe) return true;
+        return !overlap(cast(const(ubyte)[]) a, cast(const(ubyte)[]) b).length;
+    }
 }
 
 // Both packed plans use the same recombination for n = 2m.
@@ -525,8 +533,26 @@ struct RealPlan(T)
     +/
     static RealLayout!T requirements(size_t length) @safe pure nothrow @nogc
     {
-        if (!ComplexPlan!T.supports(length)) return RealLayout!T.init;
+        if (!supports(length)) return RealLayout!T.init;
         return GeneralRealPlan!T.requirements(length);
+    }
+
+    /++ Params:
+            length = Proposed number of real samples.
+        Returns: True for representable positive powers of two, including one.
+            This does not check available memory.
+    +/
+    static bool supports(size_t length) @safe pure nothrow @nogc
+    {
+        return ComplexPlan!T.supports(length);
+    }
+
+    ///
+    @safe pure nothrow @nogc unittest
+    {
+        static assert(RealPlan!double.supports(1));
+        static assert(RealPlan!double.supports(1024));
+        static assert(!RealPlan!double.supports(12));
     }
 
     /++ Params:
@@ -536,7 +562,7 @@ struct RealPlan(T)
     +/
     this(size_t length) @safe
     {
-        enforce(ComplexPlan!T.supports(length), "Unsupported real FFT length");
+        enforce(supports(length), "Unsupported real FFT length");
         n = length;
         packed = ComplexPlan!T(n == 1 ? 1 : n / 2);
         packing = RealPacking!T(n);
@@ -559,6 +585,7 @@ struct RealPlan(T)
     +/
     void forward(scope const(T)[] input, scope Z[] spectrum) const @safe pure nothrow @nogc
     in (n && input.length == n && spectrum.length == bins)
+    in (disjoint(input, spectrum))
     {
         if (n == 1)
         {
@@ -591,6 +618,7 @@ struct RealPlan(T)
         const @safe pure nothrow @nogc
     in (n && spectrum.length == bins && output.length == n && scratch.length >= scratchLength)
     in (disjoint(spectrum, scratch))
+    in (disjoint(output, spectrum) && disjoint(output, scratch))
     {
         if (n == 1)
         {
@@ -642,7 +670,8 @@ struct ComplexLayout(T)
     /// Returns: Sample count, or zero for an unsupported request.
     @property size_t length() const @safe pure nothrow @nogc { return n; }
 
-    /// Returns: Full complex spectrum length.
+    /// Returns: Full complex spectrum length, equal to length. GeneralPlan.bins
+    /// counts only the nonnegative bins used by its real operations.
     @property size_t bins() const @safe pure nothrow @nogc { return n; }
 
     /// Returns: Persistent complex elements, excluding the input and scratch.
@@ -786,6 +815,7 @@ struct RealLayout(T)
         scope Z[] spectrum, scope Z[] scratch = null) const @safe pure nothrow @nogc
     in (n && tables.length >= tableLength)
     in (disjoint(tables, spectrum) && disjoint(tables, scratch))
+    in (disjoint(tables, input))
     {
         scope view = GeneralRealPlan!T(this, tables);
         view.forward(input, spectrum, scratch);
@@ -803,6 +833,7 @@ struct RealLayout(T)
         scope T[] output, scope Z[] scratch = null) const @safe pure nothrow @nogc
     in (n && tables.length >= tableLength)
     in (disjoint(tables, spectrum) && disjoint(tables, scratch))
+    in (disjoint(tables, output))
     {
         scope view = GeneralRealPlan!T(this, tables);
         view.inverse(spectrum, output, scratch);
@@ -1189,7 +1220,8 @@ struct GeneralPlan(T)
         run!true(buffer, scratch);
     }
 
-    /// Returns: Number of nonnegative frequency bins, floor(n/2) + 1.
+    /// Returns: Number of bins for forwardReal and inverseReal, floor(n/2) + 1.
+    /// Complex forward and inverse use length elements, equal to ComplexLayout.bins.
     @property size_t bins() const @safe pure nothrow @nogc { return n / 2 + 1; }
 
     /// Returns: Minimum scratch in complex elements for either real operation.
@@ -1209,6 +1241,7 @@ struct GeneralPlan(T)
         const @safe pure nothrow @nogc
     in (n && input.length == n && spectrum.length == bins)
     in (scratch.length >= realScratchLength && disjoint(spectrum, scratch))
+    in (disjoint(input, spectrum) && disjoint(input, scratch))
     {
         auto x = scratch[0 .. n];
         foreach (i, v; input) x[i] = Z(v, 0);
@@ -1230,6 +1263,7 @@ struct GeneralPlan(T)
         const @safe pure nothrow @nogc
     in (n && spectrum.length == bins && output.length == n)
     in (scratch.length >= realScratchLength && disjoint(spectrum, scratch))
+    in (disjoint(output, spectrum) && disjoint(output, scratch))
     {
         auto x = scratch[0 .. n];
         x[0 .. bins] = spectrum[];
@@ -1334,6 +1368,7 @@ struct GeneralRealPlan(T)
         const @safe pure nothrow @nogc
     in (n && input.length == n && spectrum.length == bins)
     in (scratch.length >= forwardScratchLength && disjoint(spectrum, scratch))
+    in (disjoint(input, spectrum) && disjoint(input, scratch))
     {
         if (n == 1)
         {
@@ -1358,6 +1393,7 @@ struct GeneralRealPlan(T)
         const @safe pure nothrow @nogc
     in (n && spectrum.length == bins && output.length == n && scratch.length >= scratchLength)
     in (disjoint(spectrum, scratch))
+    in (disjoint(output, spectrum) && disjoint(output, scratch))
     {
         if (n == 1)
         {

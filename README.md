@@ -73,7 +73,7 @@ void main() @safe pure nothrow @nogc
 
 The layout holds sizes only. Initialize the tables once, then pass them unchanged to each transform. Each call borrows disjoint slices. The caller owns their memory and can release it after the last use. A copied layout keeps no pointers into those buffers. Count `tableLength`, `bins`, `forwardScratchLength` and `scratchLength` in `Complex!T` elements. The last count is sufficient for both directions. At n = 22 the example needs 52 table elements, 12 bins and 35 scratch elements, or 24 scratch elements for forward only.
 
-For complex data use `GeneralPlan!T.requirements(n)`, then `layout.forward(tables, buffer, work)` and `layout.inverse(tables, buffer, work)` in place. Its `bins` counts the full spectrum. Use the real layout for half spectra. The existing allocating constructors and convenience functions remain available.
+For complex data use `GeneralPlan!T.requirements(n)`, then `layout.forward(tables, buffer, work)` and `layout.inverse(tables, buffer, work)` in place. `ComplexLayout.bins` counts all n complex bins. On the owning `GeneralPlan`, use `plan.length` for complex transforms and `plan.bins` for the half spectrum used by `forwardReal` and `inverseReal`. For example, at n = 8 the complex buffer holds 8 values and the real transform produces 5 bins.
 
 ### Choose how to allocate
 

@@ -534,6 +534,65 @@ private void generalCases(T)() @safe
     }
 }
 
+@safe pure nothrow @nogc unittest
+{
+    static double dc() @safe pure nothrow @nogc
+    {
+        enum layout = RealPlan!double.requirements(2);
+        double[2] samples = [1, 2];
+        Sample[2] bins;
+        layout.forward(null, samples[], bins[]);
+        return bins[0].re;
+    }
+    static assert(dc() == 3);
+}
+
+// A shared allocation is valid up to the first overlapping scalar.
+@system unittest
+{
+    version (assert)
+    {
+        import core.exception : AssertError;
+        import std.exception : assertThrown;
+        import std.meta : AliasSeq;
+        static foreach (T; AliasSeq!(float, double))
+        {{
+            alias Z = Complex!T;
+            enum layout = RealPlan!T.requirements(8);
+            Z[21] storage;
+            auto tables = storage[0 .. 4];
+            auto samples = cast(T[]) storage[4 .. 8];
+            auto bins = storage[8 .. 13];
+            auto work = storage[13 .. 21];
+            layout.initialize(tables);
+            auto saved = tables.dup;
+            samples[] = 0;
+            samples[0] = 1;
+            layout.forward(tables, samples, bins);
+            layout.inverse(tables, bins, samples, work);
+            assert(samples[0] == 1);
+
+            auto scalars = cast(T[]) storage[];
+            auto touchesTable = scalars[7 .. 15];
+            auto touchesBins = scalars[9 .. 17];
+            auto touchesWork = scalars[26 .. 34];
+            assertThrown!AssertError(layout.forward(tables, touchesTable, bins));
+            assertThrown!AssertError(layout.inverse(tables, bins, touchesTable, work));
+            assert(tables == saved);
+
+            auto packed = RealPlan!T(8);
+            assertThrown!AssertError(packed.forward(touchesBins, bins));
+            assertThrown!AssertError(packed.inverse(bins, touchesWork, work));
+            auto realPlan = GeneralRealPlan!T(8);
+            assertThrown!AssertError(realPlan.forward(touchesWork, bins, work));
+            assertThrown!AssertError(realPlan.inverse(bins, touchesBins, work));
+            auto general = GeneralPlan!T(8);
+            assertThrown!AssertError(general.forwardReal(touchesWork, bins, work));
+            assertThrown!AssertError(general.inverseReal(bins, touchesBins, work));
+        }}
+    }
+}
+
 // Size queries must work at compile time without constructing a plan.
 @safe pure nothrow @nogc unittest
 {
@@ -545,6 +604,8 @@ private void generalCases(T)() @safe
     static assert(R.requirements(194).scratchLength == 289);
     static assert(R.requirements(1).scratchLength == 0);
     static assert(RealPlan!double.requirements(2).tableLength == 0);
+    static assert(!RealPlan!double.supports(0));
+    static assert(!RealPlan!double.supports(size_t.max / Sample.sizeof + 1));
     static assert(!RealPlan!double.requirements(3).length);
     static assert(!FftPlan.requirements(3).length);
     static assert(!C.requirements(0).length && !R.requirements(0).length);
@@ -572,6 +633,8 @@ private void checkLayouts(T)() @safe
         auto cp = GeneralPlan!T(n);
         auto rp = GeneralRealPlan!T(n);
         assert(c.length == n && c.bins == n && c.scratchLength == cp.scratchLength);
+        assert(cp.bins == n / 2 + 1 && cp.bins == r.bins);
+        assert(RealPlan!T.supports(n) == (RealPlan!T.requirements(n).length != 0));
         assert(c.realScratchLength == cp.realScratchLength);
         assert(r.length == n && r.bins == rp.bins);
         assert(r.forwardScratchLength == rp.forwardScratchLength);
