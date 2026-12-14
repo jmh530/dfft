@@ -7,6 +7,7 @@ import tempfile
 
 study = Path(sys.argv[1]).resolve()
 ldc = sys.argv[2]
+refs = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else study.parent / "tail-ess/.dub/refs"
 assert Path(ldc).is_absolute()
 sp.run([ldc, "--version"], check=True, stdout=sp.DEVNULL)
 root = Path(__file__).resolve().parents[1]
@@ -45,6 +46,10 @@ with tempfile.TemporaryDirectory() as tmp:
             if name == "simple":
                 print(rows[9], file=sys.stderr)
     driver = (study / "compare.d").read_text().replace('"paired"', '"dfft"')
+    # The original tail-ess worktree can be removed after the study.
+    # Point the temporary driver at a retained fixture directory instead.
+    (out / "refs").symlink_to(refs, target_is_directory=True)
+    driver = driver.replace("../tail-ess/.dub/refs/", "refs/")
     driver = driver.replace("median_ms,kernel_ms", "median_ms,min_ms,max_ms,kernel_ms")
     driver = driver.replace("%.6f,%d,%.5g", "%.6f,%.6f,%.6f,%d,%.5g")
     driver = driver.replace("kernels[i][6]/", "times[i][0]/1e6,times[i][12]/1e6,kernels[i][6]/")
@@ -53,4 +58,4 @@ with tempfile.TemporaryDirectory() as tmp:
                     study / "dfftw3/fftw3.d", "-I" + str(study),
                     "-L-L" + str(lib), "-L-l:libfftw3.so.3", "-of=replay"],
            cwd=out, check=True)
-    sp.run([out / "replay"], cwd=study, env=env, check=True)
+    sp.run([out / "replay"], cwd=out, env=env, check=True)
