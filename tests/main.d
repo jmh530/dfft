@@ -533,3 +533,111 @@ private void generalCases(T)() @safe
         assertThrown!AssertError(p.inverse(scratch[0 .. 8], x[], scratch[]));
     }
 }
+
+// Size queries must work at compile time without constructing a plan.
+@safe pure nothrow @nogc unittest
+{
+    alias C = GeneralPlan!double;
+    alias R = GeneralRealPlan!double;
+    static assert(C.requirements(97).tableLength == 97 + 192 + 96);
+    static assert(R.requirements(194).tableLength == 48 + 385);
+    static assert(R.requirements(194).forwardScratchLength == 192);
+    static assert(R.requirements(194).scratchLength == 289);
+    static assert(R.requirements(1).scratchLength == 0);
+    static assert(RealPlan!double.requirements(2).tableLength == 0);
+    static assert(!RealPlan!double.requirements(3).length);
+    static assert(!FftPlan.requirements(3).length);
+    static assert(!C.requirements(0).length && !R.requirements(0).length);
+    static assert(!C.requirements(size_t.max).length && !R.requirements(size_t.max).length);
+    // m = 2*(n-1) fits with n, but adding m/2 roots exceeds the byte limit.
+    enum huge = (size_t.max / Sample.sizeof + 1) / 4 + 1;
+    static assert(!C.supports(huge));
+    static assert(!R.supports(2 * huge));
+    static assert(!__traits(compiles, ComplexLayout!double(32, 1)));
+    static assert(!__traits(compiles, RealLayout!double(12, C.requirements(5))));
+    // A call cannot manufacture a plan that escapes with local tables.
+    Sample[128] tables;
+    static assert(!__traits(compiles, C(C.requirements(11), tables[])));
+    static assert(!__traits(compiles, R(R.requirements(22), tables[])));
+    static assert(!__traits(compiles, R(22, tables[])));
+}
+
+private void checkLayouts(T)() @safe
+{
+    alias Z = Complex!T;
+    foreach (n; [1, 2, 3, 4, 7, 8, 11, 14, 16, 17, 22, 34, 49, 64, 77, 97, 128, 194, 240])
+    {
+        const c = GeneralPlan!T.requirements(n);
+        const r = GeneralRealPlan!T.requirements(n);
+        auto cp = GeneralPlan!T(n);
+        auto rp = GeneralRealPlan!T(n);
+        assert(c.length == n && c.bins == n && c.scratchLength == cp.scratchLength);
+        assert(c.realScratchLength == cp.realScratchLength);
+        assert(r.length == n && r.bins == rp.bins);
+        assert(r.forwardScratchLength == rp.forwardScratchLength);
+        assert(r.scratchLength == rp.scratchLength);
+        if (ComplexPlan!T.supports(n))
+        {
+            assert(c == ComplexPlan!T.requirements(n));
+            assert(r == RealPlan!T.requirements(n));
+            assert(r.scratchLength == RealPlan!T(n).scratchLength);
+        }
+
+        auto ct = new Z[c.tableLength + 1], rt = new Z[r.tableLength + 1];
+        ct[$-1] = rt[$-1] = Z(11, 7);
+        c.initialize(ct);
+        r.initialize(rt);
+        assert(ct[$-1] == Z(11, 7) && rt[$-1] == Z(11, 7));
+        auto originalC = ct.dup, originalR = rt.dup;
+        auto work = new Z[max(c.scratchLength, r.scratchLength)];
+        auto x = new Z[n], y = new T[n], bins = new Z[r.bins];
+        foreach (pass; 0 .. 2)
+        {
+            foreach (i, ref z; x)
+            {
+                y[i] = T(i % 7) - T(pass);
+                z = Z(y[i], T(i % 3));
+            }
+            auto expected = fft(x);
+            c.forward(ct[0 .. $-1], x, work[0 .. c.forwardScratchLength]);
+            assert(x == expected);
+            c.inverse(ct, x, work[0 .. c.scratchLength]);
+            assert(x == inverseFft(expected));
+            r.forward(rt[0 .. $-1], y, bins, work[0 .. r.forwardScratchLength]);
+            assert(bins == rfft(y));
+            r.inverse(rt, bins, y, work[0 .. r.scratchLength]);
+            assert(y == irfft(bins, n));
+        }
+        assert(ct == originalC && rt == originalR);
+    }
+}
+
+@safe unittest
+{
+    checkLayouts!float();
+    checkLayouts!double();
+}
+
+@system unittest
+{
+    version (assert)
+    {
+        import core.exception : AssertError;
+        import std.exception : assertThrown;
+        auto c = GeneralPlan!double.requirements(11);
+        auto r = GeneralRealPlan!double.requirements(22);
+        Sample[52] tables;
+        Sample[35] work;
+        Sample[12] bins;
+        double[22] x;
+        assertThrown!AssertError(c.initialize(tables[0 .. 46]));
+        assertThrown!AssertError(r.initialize(tables[0 .. 51]));
+        c.initialize(tables[]);
+        assertThrown!AssertError(c.forward(tables[], tables[0 .. 11], work[]));
+        assertThrown!AssertError(c.inverse(tables[], bins[0 .. 11], tables[0 .. 24]));
+        r.initialize(tables[]);
+        assertThrown!AssertError(r.forward(tables[0 .. 51], x[], bins[], work[]));
+        assertThrown!AssertError(r.inverse(tables[], bins[], x[], work[0 .. 34]));
+        assertThrown!AssertError(r.forward(tables[], x[], tables[0 .. 12], work[]));
+    }
+}

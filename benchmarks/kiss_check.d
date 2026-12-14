@@ -8,6 +8,7 @@ void main()
 {
     alias Plan = ComplexPlan!(double, KissDouble);
     static assert(!Plan.inPlace && !Plan.hasUnordered);
+    static assert(!__traits(hasMember, Plan, "requirements"));
     static assert(!__traits(compiles, Plan(4).forward(new Sample[4])));
     assert(!Plan.supports(0) && !Plan.supports(1));
     foreach (n; [2, 3, 5, 8, 15, 25, 97, 240])

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added allocation-free `requirements(n)` queries on all native plan types. Complex and real layouts support caller-owned tables, workspace and data, including stack storage. General plans now allocate their retained tables as one array and reject lengths that cannot fit that array. A one-sample GeneralRealPlan no longer needs scratch.
 - Reordered power-of-two transforms in blocks of eight rows to improve locality without adding workspace.
 - Combined adjacent power-of-two FFT stages, speeding up complex, packed real and Bluestein transforms on the tested host. Bin order, normalization and storage requirements are unchanged. Floating-point results can differ in the last bits.
 - Fused pairs of binary stages in mixed-radix transforms without changing plan or scratch sizes.

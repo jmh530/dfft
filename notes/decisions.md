@@ -26,8 +26,10 @@
 
 15. Keep split-chain pairing downstream. The local DPosterior tree now has optional FFT storage. A [two-build comparison](../benchmarks/downstream.md) retained its estimator code and direct fallback. The dfft adapter improved all five trending diagnostic medians without increasing the workspace array payload.
 
+16. Keep GC-backed plan constructors and add pointer-free storage layouts. A borrowed constructor allowed an @safe caller to return a stack-backed plan with the default compiler settings. Pass tables per call so layouts remain safe to copy, cache or return. Keep allocator choices outside dfft. The [storage measurements](../benchmarks/storage.md) compare initialization and repeated execution.
+
 ## Release scope and roadmap
 
 - **0.1.0 local tag**. Includes source, tests, examples, license and native documentation for contiguous power-of-two float/double complex and real transforms. Support the convenience calls and native plans. Mark the backend protocol and unordered operations provisional. Keep the local comparison sources and all third-party checkouts out of a published artifact pending the [licensing review](licensing.md).
-- **Next investigations**. Measure the paired stages and tiled layouts on other machines, add more platform CI, and evaluate a supplied plan-storage constructor only with a safe lifetime model. Benchmark an optional Mir gather adapter before committing to public stride semantics. Consider batch and multidimensional APIs after the one-dimensional workspace contract settles.
+- **Next investigations**. Measure the paired stages and tiled layouts on other machines and add more platform CI. Benchmark an optional Mir gather adapter before committing to public stride semantics. Consider batch and multidimensional APIs after the one-dimensional workspace contract settles.
 - **Maintainer decisions**. Choose the publication name and repository, decide whether to stabilize the backend protocol and whether to distribute any backend or linked comparison. No system installation or downstream dependency change is needed. Retain the earlier draft messages as historical records, not as existing dfft commits.

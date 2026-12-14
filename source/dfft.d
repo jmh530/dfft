@@ -31,7 +31,7 @@ private Complex!T phase(T)(size_t k, size_t n) @safe pure nothrow @nogc
 private struct Radix2(T)
 {
     alias Z = Complex!T;
-    private Z[] roots;
+    private const(Z)[] roots;
     enum inPlace = true;
 
     static bool supports(size_t n) @safe pure nothrow @nogc
@@ -41,7 +41,13 @@ private struct Radix2(T)
 
     this(size_t n) @safe
     {
-        roots = new Z[n / 2];
+        auto data = new Z[n / 2];
+        initialize(n, data);
+        roots = data;
+    }
+
+    static void initialize(size_t n, scope Z[] roots) @safe pure nothrow @nogc
+    {
         foreach (k; 0 .. n / 2)
         {
             if (k <= n / 4)
@@ -268,6 +274,19 @@ struct ComplexPlan(T, Backend = Radix2!T)
     private size_t n;
     @disable this();
 
+    static if (is(Backend == Radix2!T))
+    {
+        /++ Params:
+                length = Proposed power-of-two sample count.
+            Returns: Native complex storage layout, or a zero-length layout
+                if unsupported. No storage is allocated.
+        +/
+        static ComplexLayout!T requirements(size_t length) @safe pure nothrow @nogc
+        {
+            return supports(length) ? ComplexLayout!T(length, 0) : ComplexLayout!T.init;
+        }
+    }
+
     /// True if the backend accepts a single mutable buffer.
     enum inPlace = Backend.inPlace;
     /// True if a matched pair of permutation-free operations is available.
@@ -415,11 +434,17 @@ private bool disjoint(T)(scope const(T)[] a, scope const(T)[] b) @safe pure noth
 private struct RealPacking(T)
 {
     private alias Z = Complex!T;
-    private Z[] factors;
+    private const(Z)[] factors;
 
     this(size_t n) @safe
     {
-        factors = new Z[n / 4];
+        auto data = new Z[n / 4];
+        initialize(n, data);
+        factors = data;
+    }
+
+    static void initialize(size_t n, scope Z[] factors) @safe pure nothrow @nogc
+    {
         foreach (i, ref factor; factors)
         {
             const w = phase!T(i + 1, n);
@@ -492,6 +517,17 @@ struct RealPlan(T)
     private RealPacking!T packing;
     private size_t n;
     @disable this();
+
+    /++ Params:
+            length = Proposed power-of-two real sample count.
+        Returns: Real storage layout, or a zero-length layout if unsupported.
+            No storage is allocated.
+    +/
+    static RealLayout!T requirements(size_t length) @safe pure nothrow @nogc
+    {
+        if (!ComplexPlan!T.supports(length)) return RealLayout!T.init;
+        return GeneralRealPlan!T.requirements(length);
+    }
 
     /++ Params:
             length = Positive power of two, including one.
@@ -583,6 +619,211 @@ struct RealPlan(T)
 }
 
 /++
+Storage for a native complex FFT, obtained from ComplexPlan.requirements
+or GeneralPlan.requirements. Counts are in Complex!T elements. A layout
+stores only sizes. Initialize tables once and pass them unchanged to each
+execution. All slices in a call must be disjoint. No call retains a slice.
+Params:
+    T = float or double.
++/
+struct ComplexLayout(T)
+    if (scalar!T)
+{
+    private alias Z = Complex!T;
+    private size_t n, work;
+
+    // Prevent positional aggregate construction with inconsistent sizes.
+    private this(size_t length, size_t scratch) @safe pure nothrow @nogc
+    {
+        n = length;
+        work = scratch;
+    }
+
+    /// Returns: Sample count, or zero for an unsupported request.
+    @property size_t length() const @safe pure nothrow @nogc { return n; }
+
+    /// Returns: Full complex spectrum length.
+    @property size_t bins() const @safe pure nothrow @nogc { return n; }
+
+    /// Returns: Persistent complex elements, excluding the input and scratch.
+    @property size_t tableLength() const @safe pure nothrow @nogc
+    {
+        if (!work) return n / 2;
+        return work == n ? n : n + work + work/2;
+    }
+
+    /// Returns: Minimum forward scratch in complex elements.
+    @property size_t forwardScratchLength() const @safe pure nothrow @nogc { return work; }
+
+    /// Returns: Minimum scratch in complex elements for either direction.
+    @property size_t scratchLength() const @safe pure nothrow @nogc { return work; }
+
+    /// Returns: Scratch for the full-length real operations on GeneralPlan.
+    @property size_t realScratchLength() const @safe pure nothrow @nogc { return n + work; }
+
+    /++ Params:
+            tables = At least tableLength writable elements for a supported length.
+                The prefix is overwritten without reading its initial contents.
+        Returns: No value. Keep the initialized prefix unchanged until the last use.
+    +/
+    void initialize(scope Z[] tables) const @safe pure nothrow @nogc
+    in (n && tables.length >= tableLength)
+    {
+        scope view = GeneralPlan!T(this, tables);
+        view.initialize(tables[0 .. tableLength]);
+    }
+
+    /++ Params:
+            tables = At least tableLength elements initialized by this layout.
+            buffer = Exactly length samples overwritten by unscaled bins, DC first.
+            scratch = At least scratchLength elements, omitted for powers of two.
+        Returns: No value. The caller retains all storage.
+    +/
+    void forward(scope const(Z)[] tables, scope Z[] buffer, scope Z[] scratch = null)
+        const @safe pure nothrow @nogc
+    in (n && tables.length >= tableLength)
+    in (disjoint(tables, buffer) && disjoint(tables, scratch))
+    {
+        scope view = GeneralPlan!T(this, tables);
+        view.forward(buffer, scratch);
+    }
+
+    /++ Params:
+            tables = At least tableLength elements initialized by this layout.
+            buffer = Exactly length natural-order bins overwritten by normalized samples.
+            scratch = At least scratchLength elements, omitted for powers of two.
+        Returns: No value. The caller retains all storage.
+    +/
+    void inverse(scope const(Z)[] tables, scope Z[] buffer, scope Z[] scratch = null)
+        const @safe pure nothrow @nogc
+    in (n && tables.length >= tableLength)
+    in (disjoint(tables, buffer) && disjoint(tables, scratch))
+    {
+        scope view = GeneralPlan!T(this, tables);
+        view.inverse(buffer, scratch);
+    }
+}
+
+///
+@safe pure nothrow @nogc unittest
+{
+    enum layout = GeneralPlan!double.requirements(7);
+    Sample[layout.tableLength] tables;
+    Sample[layout.scratchLength] scratch;
+    Sample[7] x;
+    x[] = Sample(1, 0);
+    layout.initialize(tables[]);
+    layout.forward(tables[], x[], scratch[]);
+    assert(x[0] == Sample(7, 0));
+}
+
+/++
+Storage for a native real FFT, obtained from RealPlan.requirements or
+GeneralRealPlan.requirements. A layout stores only sizes. Each operation
+borrows disjoint slices for the duration of the call. Tables, scratch and
+bins count Complex!T elements, while length counts real samples.
+Params:
+    T = float or double.
++/
+struct RealLayout(T)
+    if (scalar!T)
+{
+    private alias Z = Complex!T;
+    private size_t n;
+    private ComplexLayout!T inner;
+
+    private this(size_t length, ComplexLayout!T transform) @safe pure nothrow @nogc
+    {
+        n = length;
+        inner = transform;
+    }
+
+    /// Returns: Real sample count, or zero for an unsupported request.
+    @property size_t length() const @safe pure nothrow @nogc { return n; }
+
+    /// Returns: Number of nonnegative bins, zero for an unsupported request.
+    @property size_t bins() const @safe pure nothrow @nogc { return n ? n/2 + 1 : 0; }
+
+    /// Returns: Persistent complex elements including even-length packing factors.
+    @property size_t tableLength() const @safe pure nothrow @nogc
+    {
+        return inner.tableLength + (n % 2 ? 0 : n/4);
+    }
+
+    /// Returns: Minimum forward scratch in complex elements.
+    @property size_t forwardScratchLength() const @safe pure nothrow @nogc
+    {
+        return n == 1 ? 0 : n % 2 ? inner.realScratchLength : inner.scratchLength;
+    }
+
+    /// Returns: Minimum inverse scratch in complex elements, sufficient for both directions.
+    @property size_t scratchLength() const @safe pure nothrow @nogc
+    {
+        return n == 1 ? 0 : inner.realScratchLength;
+    }
+
+    /++ Params:
+            tables = At least tableLength writable elements for a supported length.
+                The prefix is overwritten without reading its initial contents.
+        Returns: No value. Keep the initialized prefix unchanged until the last use.
+    +/
+    void initialize(scope Z[] tables) const @safe pure nothrow @nogc
+    in (n && tables.length >= tableLength)
+    {
+        inner.initialize(tables[0 .. inner.tableLength]);
+        if (n % 2 == 0)
+            RealPacking!T.initialize(n, tables[inner.tableLength .. tableLength]);
+    }
+
+    /++ Params:
+            tables = At least tableLength elements initialized by this layout.
+            input = Exactly length real samples, preserved.
+            spectrum = Exactly bins unscaled outputs starting with DC.
+            scratch = At least forwardScratchLength elements, optional when zero.
+        Returns: No value. The last bin can be complex for odd lengths.
+    +/
+    void forward(scope const(Z)[] tables, scope const(T)[] input,
+        scope Z[] spectrum, scope Z[] scratch = null) const @safe pure nothrow @nogc
+    in (n && tables.length >= tableLength)
+    in (disjoint(tables, spectrum) && disjoint(tables, scratch))
+    {
+        scope view = GeneralRealPlan!T(this, tables);
+        view.forward(input, spectrum, scratch);
+    }
+
+    /++ Params:
+            tables = At least tableLength elements initialized by this layout.
+            spectrum = Exactly bins inputs, preserved. Imaginary DC and even-length
+                Nyquist components are ignored.
+            output = Exactly length normalized real samples.
+            scratch = At least scratchLength complex elements, optional when zero.
+        Returns: No value. The caller retains all storage.
+    +/
+    void inverse(scope const(Z)[] tables, scope const(Z)[] spectrum,
+        scope T[] output, scope Z[] scratch = null) const @safe pure nothrow @nogc
+    in (n && tables.length >= tableLength)
+    in (disjoint(tables, spectrum) && disjoint(tables, scratch))
+    {
+        scope view = GeneralRealPlan!T(this, tables);
+        view.inverse(spectrum, output, scratch);
+    }
+}
+
+///
+@safe pure nothrow @nogc unittest
+{
+    enum layout = RealPlan!double.requirements(4);
+    Sample[layout.tableLength] tables;
+    Sample[layout.scratchLength] scratch;
+    Sample[layout.bins] bins;
+    double[4] x = [1, 2, 3, 4];
+    layout.initialize(tables[]);
+    layout.forward(tables[], x[], bins[]);
+    layout.inverse(tables[], bins[], x[], scratch[]);
+    assert(x[] == [1.0, 2, 3, 4]);
+}
+
+/++
 Reusable native plan for any positive length that fits the required arrays.
 Copies share read-only tables. Each execution borrows disjoint caller buffers.
 Params:
@@ -594,9 +835,9 @@ struct GeneralPlan(T)
     private alias Z = Complex!T;
     private size_t n;
     private Radix2!T radix;
-    private Z[] roots; // Mixed-radix roots or Bluestein chirp.
-    private Z[] kernel; // Pretransformed convolution kernel.
-    private Z[] turns; // Outer stage for a convolution of length 3 * 2^k.
+    private const(Z)[] roots; // Mixed-radix roots or Bluestein chirp.
+    private const(Z)[] kernel; // Pretransformed convolution kernel.
+    private const(Z)[] turns; // Outer stage for a convolution of length 3 * 2^k.
     @disable this();
 
     private static bool smooth(size_t length) @safe pure nothrow @nogc
@@ -614,7 +855,25 @@ struct GeneralPlan(T)
         size_t m = 1;
         while (m < required) m *= 2;
         if (required <= 3 * (m / 4)) m = 3 * (m / 4);
-        return m <= size_t.max / Z.sizeof - length ? m : 0;
+        return m;
+    }
+
+    /++ Params:
+            length = Proposed complex sample count, including one.
+        Returns: Allocation-free layout in complex elements. A zero length
+            means the size or a required array is unrepresentable.
+    +/
+    static ComplexLayout!T requirements(size_t length) @safe pure nothrow @nogc
+    {
+        enum limit = size_t.max / Z.sizeof;
+        if (!length || length > limit) return ComplexLayout!T.init;
+        if (Radix2!T.supports(length)) return ComplexLayout!T(length, 0);
+        if (smooth(length))
+            return length <= limit / 2 ? ComplexLayout!T(length, length) : ComplexLayout!T.init;
+        const m = padding(length);
+        // A single table holds the chirp, kernel and all convolution roots.
+        if (m + m/2 > limit - length) return ComplexLayout!T.init;
+        return ComplexLayout!T(length, m);
     }
 
     /++ Params:
@@ -624,10 +883,7 @@ struct GeneralPlan(T)
     +/
     static bool supports(size_t length) @safe pure nothrow @nogc
     {
-        if (!length || length > size_t.max / Z.sizeof) return false;
-        if (Radix2!T.supports(length)) return true;
-        if (smooth(length)) return length <= size_t.max / Z.sizeof / 2;
-        return padding(length) != 0;
+        return requirements(length).length != 0;
     }
 
     /++ Params:
@@ -637,49 +893,66 @@ struct GeneralPlan(T)
     +/
     this(size_t length) @safe
     {
-        enforce(supports(length), "Unsupported general FFT length");
-        n = length;
-        if (Radix2!T.supports(n))
+        const layout = requirements(length);
+        enforce(layout.length, "Unsupported general FFT length");
+        auto data = new Z[layout.tableLength];
+        layout.initialize(data);
+        this(layout, data);
+    }
+
+    // Only the owning constructor and the scoped layout operations can
+    // create a view. A borrowed view never leaves this module.
+    private this(ComplexLayout!T layout, return scope const(Z)[] data)
+        @safe pure nothrow @nogc
+    {
+        n = layout.length;
+        const m = layout.scratchLength;
+        if (!m) radix.roots = data[0 .. n/2];
+        else
         {
-            radix = Radix2!T(n);
-            return;
+            roots = data[0 .. n];
+            if (m == n) return;
+            kernel = data[n .. n+m];
+            const count = m % 3 == 0 ? m/3 : 0;
+            turns = data[n+m .. n+m+count];
+            radix.roots = data[n+m+count .. layout.tableLength];
         }
-        roots = new Z[n];
-        if (smooth(n))
+    }
+
+    private void initialize(scope Z[] data) const @safe pure nothrow @nogc
+    {
+        if (!roots.length) return Radix2!T.initialize(n, data);
+        auto chirp = data[0 .. n];
+        if (!kernel.length)
         {
-            foreach (i, ref z; roots)
-                z = i <= n / 2 ? phase!T(i, n) : conj(roots[n-i]);
+            foreach (i, ref z; chirp)
+                z = i <= n / 2 ? phase!T(i, n) : conj(chirp[n-i]);
             return;
         }
 
+        const m = kernel.length;
+        foreach (i, ref w; data[n+m .. n+m+turns.length]) w = phase!T(i, m);
+        Radix2!T.initialize(2 * radix.roots.length, data[n+m+turns.length .. $]);
+        auto filter = data[n .. n+m];
+        filter[] = Z(0, 0);
         // 2jk = j² + k² - (j-k)² turns the DFT into a convolution.
         // Accumulate i² mod 2n by odd differences, avoiding i*i overflow
         // and the loss of low phase bits in trigonometric reduction.
-        const m = padding(n);
-        if (m % 3 == 0)
-        {
-            turns = new Z[m / 3];
-            foreach (i, ref w; turns) w = phase!T(i, m);
-            radix = Radix2!T(m / 3);
-        }
-        else radix = Radix2!T(m);
-        kernel = new Z[m];
-        kernel[] = Z(0, 0);
         size_t square;
-        foreach (i, ref z; roots)
+        foreach (i, ref z; chirp)
         {
             z = square <= n ? phase!T(square, 2*n) : conj(phase!T(2*n-square, 2*n));
-            kernel[i] = conj(z);
-            if (i) kernel[m-i] = kernel[i];
+            filter[i] = conj(z);
+            if (i) filter[m-i] = filter[i];
             square += 2*i + 1;
             if (square >= 2*n) square -= 2*n;
         }
-        convolutionFft!false(kernel);
+        convolutionFft!false(filter);
         // Fold the convolution's normalization into the
         // cached filter. Delaying it until after the inverse can overflow
         // even for an isolated impulse with representable output bins.
         const scale = T(1) / cast(T)m;
-        foreach (ref z; kernel) z *= scale;
+        foreach (ref z; filter) z *= scale;
     }
 
     // A radix-three DIF stage puts bins 3k, 3k+1 and 3k+2 into
@@ -733,7 +1006,7 @@ struct GeneralPlan(T)
 
     // Peel off factors of seven before handling the remaining radices.
     private void mixedSeven(scope const(Z)[] src, size_t stride, scope Z[] dst)
-        const @safe pure nothrow @nogc
+        scope const @safe pure nothrow @nogc
     {
         const m = dst.length / 7;
         foreach (j; 0 .. 7)
@@ -772,7 +1045,7 @@ struct GeneralPlan(T)
     // Combine two binary stages in natural frequency order. Once the
     // length is no longer divisible by four, no child can use radix four.
     private void mixedFour(scope const(Z)[] src, size_t stride, scope Z[] dst)
-        const @safe pure nothrow @nogc
+        scope const @safe pure nothrow @nogc
     {
         if (dst.length % 4) return mixed(src, stride, dst);
         const m = dst.length / 4;
@@ -800,7 +1073,7 @@ struct GeneralPlan(T)
     // Split by sample index modulo r. Each child computes one strided
     // subsequence into a contiguous segment. Combine at fixed k in place.
     private void mixed(scope const(Z)[] src, size_t stride, scope Z[] dst)
-        const @safe pure nothrow @nogc
+        scope const @safe pure nothrow @nogc
     {
         const r = dst.length % 2 == 0 ? 2 : dst.length % 3 == 0 ? 3 : 5;
         const m = dst.length / r;
@@ -985,14 +1258,28 @@ struct GeneralRealPlan(T)
     @disable this();
 
     /++ Params:
+            length = Proposed real sample count, including one.
+        Returns: Allocation-free layout in complex elements. A zero length
+            means the size or a required array is unrepresentable.
+    +/
+    static RealLayout!T requirements(size_t length) @safe pure nothrow @nogc
+    {
+        enum limit = size_t.max / Z.sizeof;
+        if (length / 2 >= limit) return RealLayout!T.init;
+        const inner = GeneralPlan!T.requirements(length % 2 ? length : length / 2);
+        if (!inner.length || (!(length % 2) && length / 4 > limit - inner.tableLength))
+            return RealLayout!T.init;
+        return RealLayout!T(length, inner);
+    }
+
+    /++ Params:
             length = Proposed number of real samples.
         Returns: Whether plan and scratch sizes are representable,
             without checking available memory.
     +/
     static bool supports(size_t length) @safe pure nothrow @nogc
     {
-        return length / 2 < size_t.max / Z.sizeof &&
-            GeneralPlan!T.supports(length % 2 ? length : length / 2);
+        return requirements(length).length != 0;
     }
 
     /++ Params:
@@ -1002,10 +1289,20 @@ struct GeneralRealPlan(T)
     +/
     this(size_t length) @safe
     {
-        enforce(supports(length), "Unsupported general real FFT length");
-        n = length;
-        plan = GeneralPlan!T(n % 2 ? n : n / 2);
-        if (n % 2 == 0) packing = RealPacking!T(n);
+        const layout = requirements(length);
+        enforce(layout.length, "Unsupported general real FFT length");
+        auto data = new Z[layout.tableLength];
+        layout.initialize(data);
+        this(layout, data);
+    }
+
+    private this(RealLayout!T layout, return scope const(Z)[] data)
+        @safe pure nothrow @nogc
+    {
+        n = layout.length;
+        const offset = layout.inner.tableLength;
+        plan = GeneralPlan!T(layout.inner, data[0 .. offset]);
+        packing.factors = data[offset .. layout.tableLength];
     }
 
     /// Returns: The number of time samples.
@@ -1017,13 +1314,13 @@ struct GeneralRealPlan(T)
     /// Returns: Minimum forward scratch in complex elements, zero for even powers of two.
     @property size_t forwardScratchLength() const @safe pure nothrow @nogc
     {
-        return n % 2 ? plan.realScratchLength : plan.scratchLength;
+        return n == 1 ? 0 : n % 2 ? plan.realScratchLength : plan.scratchLength;
     }
 
     /// Returns: Minimum inverse scratch in complex elements, sufficient for both directions.
     @property size_t scratchLength() const @safe pure nothrow @nogc
     {
-        return plan.realScratchLength;
+        return n == 1 ? 0 : plan.realScratchLength;
     }
 
     /++ Params:
@@ -1038,6 +1335,11 @@ struct GeneralRealPlan(T)
     in (n && input.length == n && spectrum.length == bins)
     in (scratch.length >= forwardScratchLength && disjoint(spectrum, scratch))
     {
+        if (n == 1)
+        {
+            spectrum[0] = Z(input[0], 0);
+            return;
+        }
         if (n % 2) return plan.forwardReal(input, spectrum, scratch);
         auto pairs = spectrum[0 .. n / 2];
         foreach (i, ref z; pairs) z = Z(input[2*i], input[2*i+1]);
@@ -1057,6 +1359,11 @@ struct GeneralRealPlan(T)
     in (n && spectrum.length == bins && output.length == n && scratch.length >= scratchLength)
     in (disjoint(spectrum, scratch))
     {
+        if (n == 1)
+        {
+            output[0] = spectrum[0].re;
+            return;
+        }
         if (n % 2) return plan.inverseReal(spectrum, output, scratch);
         auto pairs = scratch[0 .. n/2];
         packing.prepare(spectrum, pairs);

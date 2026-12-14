@@ -46,6 +46,37 @@ void main() @safe
 
 The general plan uses radix two for powers of two, mixed radix for other lengths with prime factors drawn from 2, 3, 5 and 7, and Bluestein convolution otherwise. The one-off functions select the same algorithms and automatically use the packed real path for every even length.
 
+## Plan memory without allocating
+
+All four native plan types provide `requirements(n)`. Use it to budget memory before constructing a plan or to supply every buffer yourself. It works at compile time and at runtime. Check `layout.length != 0` for a supported size. A valid transform can have zero table or scratch elements.
+
+```d
+import dfft;
+
+void main() @safe pure nothrow @nogc
+{
+    enum layout = GeneralRealPlan!double.requirements(22);
+    static assert(layout.length == 22);
+    Sample[layout.tableLength] tables;
+    Sample[layout.scratchLength] work;
+    Sample[layout.bins] bins;
+    double[layout.length] x;
+    x[] = 0;
+    x[1] = 1;
+
+    layout.initialize(tables[]);
+    layout.forward(tables[], x[], bins[], work[]);
+    layout.inverse(tables[], bins[], x[], work[]);
+    assert(x[1] > 0.999999999999);
+}
+```
+
+The layout holds sizes only. Initialize the tables once, then pass them unchanged to each transform. Each call borrows disjoint slices. The caller owns their memory and can release it after the last use. A copied layout keeps no pointers into those buffers. Count `tableLength`, `bins`, `forwardScratchLength` and `scratchLength` in `Complex!T` elements. The last count is sufficient for both directions. At n = 22 the example needs 52 table elements, 12 bins and 35 scratch elements, or 24 scratch elements for forward only.
+
+For complex data use `GeneralPlan!T.requirements(n)`, then `layout.forward(tables, buffer, work)` and `layout.inverse(tables, buffer, work)` in place. Its `bins` counts the full spectrum. Use the real layout for half spectra. The existing allocating constructors and convenience functions remain available.
+
+[Reusable stack storage](examples/storage.d) · [Phobos Mallocator, an arena and C malloc/free](examples/allocators.d) · [Storage costs](benchmarks/storage.md)
+
 ## Reuse storage at powers of two
 
 ```d
