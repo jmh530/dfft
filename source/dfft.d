@@ -66,6 +66,37 @@ private struct Radix2(T)
     private static void reorder(scope Z[] buffer) @safe pure nothrow @nogc
     {
         import core.bitop : bsf;
+        if (buffer.length >= 64)
+        {
+            // Split the index into three high bits, a middle field and
+            // three low bits. Reversal exchanges the outer fields and
+            // reverses each field. Visit eight adjacent values per row.
+            static immutable ubyte[8] rev = [0, 4, 2, 6, 1, 5, 3, 7];
+            const stride = buffer.length / 8;
+            size_t reversed;
+            foreach (i; 0 .. stride / 8)
+            {
+                if (i) reversed ^= stride - (stride >> (1 + bsf(i)));
+                const row = i * 8;
+                // Each pair of blocks needs one transpose. Within a
+                // self-paired block, exchange only the upper triangle.
+                if (row > reversed) continue;
+                foreach (a; 0 .. 8)
+                    static foreach (b; 0 .. 8)
+                    {
+                        if (row != reversed || a < b)
+                        {
+                            const p = rev[a] * stride + row + b;
+                            const q = rev[b] * stride + reversed + a;
+                            const temp = buffer[p];
+                            buffer[p] = buffer[q];
+                            buffer[q] = temp;
+                        }
+                    }
+            }
+            return;
+        }
+
         size_t j;
         foreach (i; 1 .. buffer.length)
         {
@@ -77,6 +108,26 @@ private struct Radix2(T)
                 const temp = buffer[i];
                 buffer[i] = buffer[j];
                 buffer[j] = temp;
+            }
+        }
+    }
+
+    // Check every destination independently, including self-paired blocks
+    // and both odd and even numbers of middle bits.
+    @safe unittest
+    {
+        auto storage = new Z[32768];
+        for (size_t n = 1; n <= storage.length; n *= 2)
+        {
+            auto x = storage[0 .. n];
+            foreach (i, ref z; x) z = Z(T(i), -T(i));
+            reorder(x);
+            foreach (i, z; x)
+            {
+                size_t expected;
+                for (size_t bit = 1; bit < n; bit *= 2)
+                    expected = 2 * expected + ((i & bit) != 0);
+                assert(z == Z(T(expected), -T(expected)));
             }
         }
     }

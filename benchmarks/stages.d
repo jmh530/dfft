@@ -34,6 +34,20 @@ private void compare(T)(int n)
     x[] = src[];
     after.forward(x, work);
     const spectrum = x.dup;
+    version (Permutation)
+    {
+        auto baseline = src.dup;
+        before.forward(baseline, work);
+        enforce(baseline == spectrum);
+        baseline[] = src[];
+        x[] = src[];
+        old.permute!T(baseline);
+        permute!T(x);
+        enforce(x == baseline);
+        permute!T(x);
+        enforce(x == src);
+        x[] = spectrum[];
+    }
     version (External)
     {
         auto input = new Sample[n], expected = new Sample[n];
@@ -126,7 +140,11 @@ void main()
 {
     version (External) writeln("type,n,forward_l2");
     else writeln("type,n,operation,version,median_ns,min_ns,max_ns,max_gc_bytes,checksum");
-    foreach (n; [256, 512, 1024, 8192, 16384, 65536, 4093, 65537])
+    version (Permutation)
+        enum lengths = [32, 64, 128, 256, 1024, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 1048576];
+    else
+        enum lengths = [256, 512, 1024, 8192, 16384, 65536, 4093, 65537];
+    foreach (n; lengths)
     {
         compare!float(n);
         compare!double(n);

@@ -22,6 +22,8 @@
 
 13. Fuse pairs of power-of-two stages while retaining the four-point end stage and an optional binary stage at span eight. Combine odd differences before rotating them to avoid the first prototype’s Ubuntu float regression. The [stage study](../benchmarks/stages.md) covers both directions, packed real transforms, unordered products, Bluestein and posterior replay. Permutation cost remains significant at large sizes.
 
+14. Use an in-place 8×8 transpose for bit reversal at lengths of 64 and above. Unroll only the inner loop. Retain the original counter for shorter buffers. The [paired study](../benchmarks/reorder.md) includes the unchanged unordered path as a control and updates external comparisons for arbitrary lengths.
+
 ## Release scope and roadmap
 
 - **0.1.0 local tag**. Includes source, tests, examples, license and native documentation for contiguous power-of-two float/double complex and real transforms. Support the convenience calls and native plans. Mark the backend protocol and unordered operations provisional. Keep the local comparison sources and all third-party checkouts out of a published artifact pending the [licensing review](licensing.md).

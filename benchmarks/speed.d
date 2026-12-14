@@ -108,6 +108,16 @@ private void run(int n)
     }
     version (External)
     {
+        if (!radix)
+        {
+            auto general = GeneralPlan!double(n);
+            auto scratch = new Sample[general.scratchLength];
+            check("general-forward", (j) {
+                y[] = x[];
+                general.forward(y, scratch);
+                return y[j%n].re;
+            }, expected);
+        }
         auto kiss = ComplexPlan!(double, KissDouble)(n);
         static assert(!kiss.inPlace && !kiss.hasUnordered);
         check("kiss", (j) { kiss.forward(x, y); return y[j%n].re; }, expected);
@@ -171,5 +181,5 @@ private void measure(int n, Trial[] trials)
 void main()
 {
     writeln("n,operation,median_ns,min_ns,max_ns,max_gc_bytes,relative_l2,rounds_checksum");
-    foreach (n; [8, 32, 97, 240, 1024, 4096, 16384, 262144]) run(n);
+    foreach (n; [8, 32, 97, 240, 343, 1024, 3000, 4096, 16384, 262144]) run(n);
 }
