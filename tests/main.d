@@ -42,6 +42,40 @@ void main() {}
     }
 }
 
+// An unordered product must give the same circular convolution across
+// both stage schedules, including the transition to a second fused pair.
+@safe unittest
+{
+    import std.meta : AliasSeq;
+    static foreach (T; AliasSeq!(float, double))
+    {{
+        Complex!T[512] left, right, product, factor;
+        foreach (n; [8, 16, 32, 64, 128, 256, 512])
+        {
+            auto plan = ComplexPlan!T(n);
+            auto x = left[0 .. n], y = right[0 .. n];
+            foreach (j; 0 .. n)
+            {
+                x[j] = Complex!T((j % 7 - 3) / T(4), (j % 5 - 2) / T(4));
+                y[j] = Complex!T((j % 3 - 1) / T(2), (j % 11 - 5) / T(8));
+            }
+            auto a = product[0 .. n], b = factor[0 .. n];
+            a[] = x[];
+            b[] = y[];
+            plan.forwardUnordered(a);
+            plan.forwardUnordered(b);
+            foreach (j, ref z; a) z *= b[j];
+            plan.inverseUnordered(a);
+            foreach (k; 0 .. n)
+            {
+                auto expected = Sample(0, 0);
+                foreach (j; 0 .. n) expected += x[j] * y[(k + n - j) % n];
+                assert(abs(Sample(a[k].re, a[k].im) - expected) < 16 * n * T.epsilon);
+            }
+        }
+    }}
+}
+
 private alias Wide = Complex!real;
 
 private Wide direct(T)(const(Complex!T)[] x, size_t k, bool inverse) @safe

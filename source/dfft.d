@@ -94,59 +94,111 @@ private struct Radix2(T)
             buffer[1] = a - b;
             return;
         }
-        for (size_t step = 1; step < n; step *= 2)
+        if (n < 4) return;
+
+        // Leave an unpaired eight-point stage for odd log2 lengths.
+        import core.bitop : bsf;
+        const odd = bsf(n) & 1;
+        static if (inverse)
         {
-            const half = inverse ? step : n / (2 * step);
-            // Fuse the two innermost stages. Their only nontrivial
-            // rotation is a quarter turn, so no table load is needed.
-            if (half == 1) continue;
-            if (half == 2)
-            {
-                for (size_t i = 0; i < n; i += 4)
+            lastFour!inverse(buffer);
+            if (odd) stageEight!inverse(buffer);
+        }
+
+        for (size_t span = inverse ? (odd ? 32 : 16) : n;
+            span >= 16 && span <= n; span = inverse ? span * 4 : span / 4)
+        {
+            const quarter = span / 4;
+            const stride = n / span;
+            for (size_t base = 0; base < n; base += span)
+                foreach (j; 0 .. quarter)
                 {
-                    const a = buffer[i], b = buffer[i+1];
-                    const c = buffer[i+2], d = buffer[i+3];
+                    const i = base + j;
+                    const a = buffer[i], b = buffer[i + quarter];
+                    const c = buffer[i + 2*quarter], d = buffer[i + 3*quarter];
+                    const w = roots[j * stride], v = roots[2 * j * stride];
+                    // The second odd branch uses the same root with a
+                    // quarter turn. Store residues 0, 2, 1, 3 for bit reversal.
                     static if (inverse)
                     {
-                        const diff = c - d;
-                        const turn = Z(-diff.im, diff.re);
-                        buffer[i] = (a + b) + (c + d);
-                        buffer[i+1] = (a - b) + turn;
-                        buffer[i+2] = (a + b) - (c + d);
-                        buffer[i+3] = (a - b) - turn;
+                        const bv = b * conj(v), dv = d * conj(v);
+                        const p = (c + dv) * conj(w);
+                        const q = (c - dv) * conj(w);
+                        const turn = Z(-q.im, q.re);
+                        buffer[i] = (a + bv) + p;
+                        buffer[i + quarter] = (a - bv) + turn;
+                        buffer[i + 2*quarter] = (a + bv) - p;
+                        buffer[i + 3*quarter] = (a - bv) - turn;
                     }
                     else
                     {
-                        const diff = b - d;
-                        const turn = Z(diff.im, -diff.re);
+                        const p = a - c, q = b - d;
+                        const turn = Z(q.im, -q.re);
                         buffer[i] = (a + c) + (b + d);
-                        buffer[i+1] = (a + c) - (b + d);
-                        buffer[i+2] = (a - c) + turn;
-                        buffer[i+3] = (a - c) - turn;
-                    }
-                }
-                continue;
-            }
-            const stride = n / (2 * half);
-            for (size_t base = 0; base < n; base += 2 * half)
-                foreach (j; 0 .. half)
-                {
-                    const a = buffer[base + j];
-                    const b = buffer[base + j + half];
-                    const root = roots[j * stride];
-                    static if (inverse)
-                    {
-                        const t = b * conj(root);
-                        buffer[base + j] = a + t;
-                        buffer[base + j + half] = a - t;
-                    }
-                    else
-                    {
-                        buffer[base + j] = a + b;
-                        buffer[base + j + half] = (a - b) * root;
+                        buffer[i + quarter] = ((a + c) - (b + d)) * v;
+                        buffer[i + 2*quarter] = (p + turn) * w;
+                        buffer[i + 3*quarter] = ((p - turn) * w) * v;
                     }
                 }
         }
+        static if (!inverse)
+        {
+            if (odd) stageEight!inverse(buffer);
+            lastFour!inverse(buffer);
+        }
+    }
+
+    private static void lastFour(bool inverse)(scope Z[] buffer) @safe pure nothrow @nogc
+    {
+        const n = buffer.length;
+        for (size_t i = 0; i < n; i += 4)
+        {
+            const a = buffer[i], b = buffer[i+1];
+            const c = buffer[i+2], d = buffer[i+3];
+            static if (inverse)
+            {
+                const diff = c - d;
+                const turn = Z(-diff.im, diff.re);
+                buffer[i] = (a + b) + (c + d);
+                buffer[i+1] = (a - b) + turn;
+                buffer[i+2] = (a + b) - (c + d);
+                buffer[i+3] = (a - b) - turn;
+            }
+            else
+            {
+                const diff = b - d;
+                const turn = Z(diff.im, -diff.re);
+                buffer[i] = (a + c) + (b + d);
+                buffer[i+1] = (a + c) - (b + d);
+                buffer[i+2] = (a - c) + turn;
+                buffer[i+3] = (a - c) - turn;
+            }
+        }
+    }
+
+    private void stageEight(bool inverse)(scope Z[] buffer) const @safe pure nothrow @nogc
+    {
+        const n = buffer.length;
+        enum half = 4;
+        const stride = n / (2 * half);
+        for (size_t base = 0; base < n; base += 2 * half)
+            foreach (j; 0 .. half)
+            {
+                const a = buffer[base + j];
+                const b = buffer[base + j + half];
+                const root = roots[j * stride];
+                static if (inverse)
+                {
+                    const t = b * conj(root);
+                    buffer[base + j] = a + t;
+                    buffer[base + j + half] = a - t;
+                }
+                else
+                {
+                    buffer[base + j] = a + b;
+                    buffer[base + j + half] = (a - b) * root;
+                }
+            }
     }
 }
 

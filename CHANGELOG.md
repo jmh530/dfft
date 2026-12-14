@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Combined adjacent power-of-two FFT stages, speeding up complex, packed real and Bluestein transforms on the tested host. Bin order, normalization and storage requirements are unchanged. Floating-point results can differ in the last bits.
 - Fused pairs of binary stages in mixed-radix transforms without changing plan or scratch sizes.
 - Added radix seven to mixed-radix transforms. Lengths such as 49 and 210 now need only one complex scratch element per sample.
 - Reduced Bluestein scratch and table sizes by sharing the two outermost chirp offsets and allowing three equal power-of-two blocks. Existing larger workspaces remain valid.

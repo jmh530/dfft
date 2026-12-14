@@ -1,6 +1,6 @@
 # Validation and performance · 2026-12-13
 
-For the development version after v0.1.0, see [arbitrary-length results](general.md), [Bluestein padding](padding.md), [radix seven](seven.md) and [mixed radix four](four.md). The rest of this page describes v0.1.0.
+For the development version after v0.1.0, see [arbitrary-length results](general.md), [Bluestein padding](padding.md), [radix seven](seven.md), [mixed radix four](four.md) and [power-of-two stage fusion](stages.md). The rest of this page describes v0.1.0.
 
 The [historical experiment](#historical-experiment) is separate. The following measurements use this standalone module. Single process, single-threaded transforms on an Intel Core Ultra 7 258V, x86-64, Windows build 26300 and Ubuntu 24.04.4 on WSL2 kernel 6.6.87.2. Windows scheduler unrestricted, Linux standalone times pinned to logical CPU 2. Scheduling and clock variation were visible. Results describe these runs only.
 
