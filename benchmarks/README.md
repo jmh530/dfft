@@ -1,6 +1,6 @@
 # Validation and performance · 2026-12-13
 
-For the post-v0.2.0 investigation see [strided transforms and Mir views](stride.md).
+Post-v0.2.0 investigations cover [strided transforms and Mir views](stride.md) and [FFT specifications and table ownership](ownership.md).
 
 For the development version after v0.1.0, see [arbitrary-length results](general.md), [Bluestein padding](padding.md), [radix seven](seven.md), [mixed radix four](four.md), [power-of-two stage fusion](stages.md), [blocked bit reversal with updated external comparisons](reorder.md), [DPosterior diagnostics](downstream.md) and [caller-owned tables](storage.md). The rest of this page describes v0.1.0.
 
