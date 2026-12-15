@@ -9,7 +9,8 @@ import std.experimental.allocator.building_blocks.region : InSituRegion;
 import std.experimental.allocator.mallocator : Mallocator;
 import std.stdio : writefln;
 import core.memory : GC;
-import std.traits : Unqual;
+import std.meta : anySatisfy;
+import std.traits : Unqual, isStaticArray;
 version (MirRC) import mir.rc.array : RCArray;
 
 // A. The existing table-owning plans get illustrative names. A spec
@@ -49,12 +50,16 @@ private struct Prepared(S, Storage, bool manual = false)
         spec.initialize(tables[]);
     }
 
+    // This timing driver forwards slices by value. Require explicit []
+    // for static arrays to avoid writing to copies of caller outputs.
     void forward(Args...)(scope Args args) const @safe pure nothrow @nogc
+        if (!anySatisfy!(isStaticArray, Args))
     {
         spec.forward(tables[], args);
     }
 
     void inverse(Args...)(scope Args args) const @safe pure nothrow @nogc
+        if (!anySatisfy!(isStaticArray, Args))
     {
         spec.inverse(tables[], args);
     }
@@ -200,6 +205,8 @@ private void arenaExample() @system @nogc
         double[22] x;
         Sample[spec.bins] bins;
         Sample[spec.scratchLength] work;
+        static assert(!__traits(compiles, plan.forward(x[], bins, work[])));
+        static assert(!__traits(compiles, plan.inverse(bins[], x, work[])));
         roundTrip!(double, true)(plan, x[], bins[], work[]);
     }
 }
