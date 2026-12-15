@@ -5,16 +5,19 @@ import dfft : ComplexLayout, RealLayout;
 import std.complex : Complex;
 import std.traits : Unqual;
 
+private template ScalarOf(S)
+{
+    static if (is(S == RealLayout!T, T) || is(S == ComplexLayout!T, T))
+        alias ScalarOf = T;
+    else static assert(false, "Expected a native FFT layout");
+}
+
 // A table owner must provide the same backing storage for mutable setup
 // and const execution. Construct it here so no existing slice is captured.
 private struct Prepared(S, Owner)
 {
-    static if (is(S == RealLayout!T, T) || is(S == ComplexLayout!T, T))
-    {
-        private alias Scalar = T;
-        private alias Z = Complex!T;
-    }
-    else static assert(false, "Expected a native FFT layout");
+    private alias Scalar = ScalarOf!S;
+    private alias Z = Complex!Scalar;
 
     private S description;
     static if (is(Owner == void)) private Z[] tables;
@@ -107,10 +110,12 @@ private struct Prepared(S, Owner)
 
 /++
 Params:
-    Owner = Table owner constructed from a complex element count. The
-        default void selects a fresh GC array. Owner must keep storage
-        alive across moves and supported copies, and provide mutable
-        and const slices via owner[]. Never use a borrowing adapter.
+    Owner = Storage template, concrete owner type or void (default GC array).
+        For both real and complex transforms of precision T, a template
+        receives Complex!T. The resulting owner must accept a complex
+        element count, keep its storage alive across moves and supported
+        copies, and expose mutable and const slices via owner[].
+        Never use a borrowing adapter.
     S = Inferred native RealLayout or ComplexLayout for float or double.
     spec = Transform requirements, including the requested length.
 Returns: A prepared value containing the specification and initialized
@@ -118,7 +123,13 @@ Returns: A prepared value containing the specification and initialized
     invalid spec or a short allocation. Zero table elements can be valid.
 Throws: Propagates owner construction errors.
 +/
-auto prepareFft(Owner = void, S)(S spec)
+auto prepareFft(alias Owner = void, S)(S spec)
+    if (is(Owner) || __traits(isTemplate, Owner))
 {
-    return Prepared!(Unqual!S, Owner)(spec);
+    alias Layout = Unqual!S;
+    static if (__traits(isTemplate, Owner))
+        alias Storage = Owner!(Complex!(ScalarOf!Layout));
+    else
+        alias Storage = Owner;
+    return Prepared!(Layout, Storage)(spec);
 }

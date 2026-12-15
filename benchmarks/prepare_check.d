@@ -77,7 +77,8 @@ private void realRoundTrip(T, P)(ref const P plan, scope T[] x,
 private auto inlinePlan() @safe pure nothrow @nogc
 {
     enum spec = GeneralRealPlan!double.requirements(22);
-    return prepareFft!(InlineTables!(Sample, spec.tableLength()))(spec);
+    alias Tables(Z) = InlineTables!(Z, spec.tableLength());
+    return prepareFft!Tables(spec);
 }
 
 private void checkInline() @safe pure nothrow @nogc
@@ -86,6 +87,9 @@ private void checkInline() @safe pure nothrow @nogc
     auto original = inlinePlan();
     static assert(!__traits(compiles, original.tables));
     static assert(!__traits(compiles, prepareFft!(Sample[])(spec)));
+    static assert(!__traits(compiles, prepareFft!InlineTables(spec)));
+    static assert(!__traits(compiles, prepareFft!(InlineTables!(Complex!float, 52))(spec)));
+    static assert(!__traits(compiles, prepareFft!original(spec)));
     static assert(!__traits(compiles, prepareFft(spec, original)));
     auto copy = original;
     original = typeof(original).init;
@@ -124,7 +128,7 @@ version (MirRC)
     private auto retain() @safe @nogc
     {
         enum spec = GeneralRealPlan!double.requirements(22);
-        auto plan = prepareFft!(RCArray!Sample)(spec);
+        auto plan = prepareFft!RCArray(spec);
         auto copy = plan;
         plan = typeof(plan).init;
         return copy;
@@ -149,7 +153,8 @@ private void checkHeap() @system @nogc
     auto singleton = prepareFft!Owner(GeneralRealPlan!double.requirements(1));
     assert(singleton.spec.length == 1 && !Owner.allocated);
     {
-        auto p = prepareFft!Owner(spec);
+        auto p = prepareFft!HeapTables(spec);
+        static assert(is(typeof(p) == typeof(prepareFft!Owner(spec))));
         static assert(!__traits(compiles, { auto duplicate = p; }));
         auto transferred = move(p);
         assert(!p.spec.length && Owner.allocated == 1 && !Owner.freed);
@@ -161,7 +166,7 @@ private void checkHeap() @system @nogc
     assert(Owner.allocated == 1 && Owner.freed == 1);
 }
 
-private void compare(T, Owner)()
+private void compare(T, alias Owner)()
 {
     alias Z = Complex!T;
     foreach (n; [1, 2, 7, 16, 22, 97, 240, 1024])
@@ -172,6 +177,11 @@ private void compare(T, Owner)()
         auto z = new Z[n], scratch = new Z[c.scratchLength];
         auto a = prepareFft!Owner(r);
         auto b = prepareFft!Owner(c);
+        static if (__traits(isTemplate, Owner))
+        {
+            static assert(is(typeof(a) == typeof(prepareFft!(Owner!Z)(r))));
+            static assert(is(typeof(b) == typeof(prepareFft!(Owner!Z)(c))));
+        }
         auto sharedReal = a;
         auto sharedComplex = b;
         a = typeof(a).init;
@@ -200,7 +210,7 @@ void main()
     version (MirRC)
     {
         checkRC();
-        compare!(float, RCArray!(Complex!float))();
-        compare!(double, RCArray!Sample)();
+        compare!(float, RCArray)();
+        compare!(double, RCArray)();
     }
 }

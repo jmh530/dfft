@@ -31,7 +31,52 @@ void main() @safe
 }
 ```
 
-For RC storage, import `mir.rc.array : RCArray` in the application and replace the preparation line with `auto plan = prepareFft!(RCArray!Sample)(spec);`. This version can also run under `@nogc`. It still allocates on the C heap. The application chooses which package provides the owner. The spelling `Sample` assumes double precision. For float tables use `Complex!float` from `std.complex`.
+## Choosing an owner without repeating the precision
+
+For RC storage, import `mir.rc.array : RCArray` in the application and replace the preparation line with `auto plan = prepareFft!RCArray(spec);`. The factory supplies the complex table element type. It uses the same rule for real and complex transforms, including the zero-table case.
+
+| Specification | Inferred table owner |
+| --- | --- |
+| `GeneralRealPlan!float.requirements(n)` or `GeneralPlan!float.requirements(n)` | `RCArray!(Complex!float)` |
+| `GeneralRealPlan!double.requirements(n)` or `GeneralPlan!double.requirements(n)` | `RCArray!(Complex!double)` |
+
+Here is the same calculation in both precisions. The application imports Mir, and the factory has no Mir-specific code. Only the coefficients use RC storage. The signal, spectrum and scratch live on the stack. Preparing the RC owner can allocate on the C heap even under `@nogc`.
+
+```d
+import dfft;
+import prepare : prepareFft;
+import mir.rc.array : RCArray;
+import std.complex : Complex;
+import std.math : abs;
+
+private void run(T)() @safe @nogc
+{
+    enum spec = GeneralRealPlan!T.requirements(22);
+    auto plan = prepareFft!RCArray(spec);
+    assert(plan.spec.length == spec.length);
+    T[spec.length] signal;
+    Complex!T[spec.bins] bins;
+    Complex!T[spec.scratchLength] work;
+    foreach (j; 0 .. 3)
+    {
+        signal[] = 0;
+        signal[j] = 1;
+        plan.forward(signal, bins, work);
+        plan.inverse(bins, signal, work);
+        assert(abs(signal[j] - 1) < 100 * T.epsilon);
+    }
+}
+
+void main() @safe @nogc
+{
+    run!float();
+    run!double();
+}
+```
+
+The shorter spelling and the explicit `prepareFft!(RCArray!(Complex!T))(spec)` instantiate the same prepared type. Selection happens at compile time. There is no extra runtime dispatch or conversion. A template like the test's move-only `HeapTables` works the same way. The factory expects a storage owner, so a bare allocator such as `Mallocator` is insufficient.
+
+The concrete type form remains useful for owners with extra parameters. For example, the test's inline array accepts both an element type and a capacity. Use `prepareFft!(InlineTables!(Sample, 52))(spec)` for that exact capacity and precision, or bind just the capacity with `alias Tables(Z) = InlineTables!(Z, spec.tableLength());` and call `prepareFft!Tables(spec)`. For an existing arena, use the caller-buffer path below.
 
 ## What the plan actually holds
 
