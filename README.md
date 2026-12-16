@@ -19,7 +19,7 @@ void main() @safe
 }
 ```
 
-Use `fft` and `ifft` on slices of `std.complex.Complex!T` for full spectra. All four functions preserve their inputs, build a plan and allocate a new result. Qualify names with `dfft.` if you also import `std.numeric`.
+Use `fft` and `ifft` on slices of `std.complex.Complex!T` for full spectra. All four functions preserve their inputs. Qualify names with `dfft.` if you also import `std.numeric`.
 
 Run `dub build` and `dub test` from this directory. See the [complete example](examples/basic.d). To use this checkout from a sibling package, add `"dependencies": {"dfft": {"path": "../dfft"}}` to its dub.json.
 
@@ -27,11 +27,18 @@ Run `dub build` and `dub test` from this directory. See the [complete example](e
 
 | Operation | One-off | Reuse initialized coefficients |
 | --- | --- | --- |
-| New GC result | `rfft(x)` | `plan.rfft(x)` |
+| New GC result | `rfft(x[])` | `plan.rfft(x)` |
+| Phobos allocator | `makeRfft(allocator, x)` | `plan.makeRfft(allocator, x)` |
 | Existing destination | `rfftInto(x, bins)` | `plan.rfftInto(x, bins)` |
 | All temporary storage supplied | `rfftInto(x, bins, work)` | `plan.rfftInto(x, bins, scratch)` |
 
 The same forms exist for `fft`, `ifft` and `irfft`. For an allocating real inverse, use `irfft(bins, n)` or `plan.irfft(bins)`. The plan knows the original length. For `irfftInto`, the output length specifies the sample count. Both eight and nine samples produce five nonnegative bins.
+
+With a fixed array such as `double[8] x`, one-off `rfft(x)` returns `Sample[5]` and `irfft!8(bins)` returns `double[8]`. One-off `fft` and `ifft` keep the static length. These calls use local storage for up to 32 KiB of temporary tables and scratch, then switch to the GC for larger workspaces. The limit excludes input and result arrays. Pass a slice for a dynamic result. Prepared allocating calls always return dynamic arrays because the plan length is a runtime value.
+
+The [fixed array and Mallocator example](examples/results.d) shows both round trips. `makeFft`, `makeIfft`, `makeRfft` and `makeIrfft` request the result first, then one temporary buffer if needed. With a plan only scratch is temporary. Each call releases temporary storage before returning. Dispose the result with the same allocator. Invalid dimensions or short allocations return null, and allocator exceptions propagate.
+
+For a custom table owner, pass a storage type or factory to `prepareFft!Owner(FftRealPlan!double.requirements(n))`. Check the returned plan's `length` for zero before use. The factory receives a complex element count. The plan borrows a fresh slice on each call so inline storage can move safely. See the [inline and move-only C heap owners](tests/allocation.d). For existing buffers, use the specification directly as shown below.
 
 The `Into` calls return false on invalid dimensions, insufficient workspace or prohibited overlap, leaving the destination unchanged. Check the return value before using the result. Keep all buffers disjoint except that complex transforms allow identical input and output for in-place execution. Omit workspace to permit GC allocation. Pass an explicit buffer or `null` for allocation-free execution. Explicit `null` means zero available elements.
 

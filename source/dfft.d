@@ -1102,6 +1102,131 @@ struct FftRealPlan(T)
     }
 }
 
+private template ScalarOf(S)
+{
+    static if (is(S == FftRealSpec!T, T) || is(S == FftComplexSpec!T, T))
+        alias ScalarOf = T;
+    else static assert(false, "Expected a native FFT layout");
+}
+
+// A table owner must provide the same backing storage for mutable setup
+// and const execution. Construct it here so no existing slice is captured.
+private struct Prepared(S, Owner, alias Factory = void)
+{
+    private alias Scalar = ScalarOf!S;
+    private alias Z = Complex!Scalar;
+
+    private S description;
+    private Owner tables;
+
+    private this(S spec)
+    {
+        if (!spec.length) return;
+        static if (__traits(isTemplate, Factory))
+            tables = Factory!Z(spec.tableLength);
+        else
+            tables = Owner(spec.tableLength);
+        scope Z[] data = borrow(tables);
+        if (data.length < spec.tableLength) return;
+        spec.initialize(data);
+        description = spec;
+    }
+
+    /++ Returns: A pointer-free copy of the layout. A zero length signals
+        invalid input or insufficient storage. Check before execution.
+    +/
+    @property S spec() const @safe pure nothrow @nogc
+    {
+        return description;
+    }
+
+    /// Returns: Original sample count, or zero on failure.
+    @property size_t length() const @safe pure nothrow @nogc { return description.length; }
+
+    /// Returns: Number of bins in the result.
+    @property size_t bins() const @safe pure nothrow @nogc { return description.bins; }
+
+    /// Returns: Maximum scratch count in complex elements.
+    @property size_t scratchLength() const @safe pure nothrow @nogc
+    {
+        return description.scratchLength;
+    }
+
+    /// Returns: Forward scratch count in complex elements.
+    @property size_t forwardScratchLength() const @safe pure nothrow @nogc
+    {
+        return description.forwardScratchLength;
+    }
+
+    static if (is(S == FftComplexSpec!Scalar))
+    {
+        /// Returns: Number of bins for a real input.
+        @property size_t realBins() const @safe pure nothrow @nogc { return description.realBins; }
+
+        /// Returns: Scratch count in complex elements for real transforms.
+        @property size_t realScratchLength() const @safe pure nothrow @nogc
+        {
+            return description.realScratchLength;
+        }
+    }
+}
+
+private auto borrow(B)(return scope ref B b)
+{
+    import std.traits : isDynamicArray;
+    static if (isDynamicArray!(typeof(b[]))) return b[];
+    else
+    {
+        static assert(B.N == 1, "Expected a vector");
+        return b.lightScope.field;
+    }
+}
+
+/++ Build a reusable plan with a chosen table owner.
+
+Params:
+    Owner = Storage type, type template, factory template or void (default GC array).
+        For both real and complex transforms of precision T, a template
+        receives Complex!T. The constructor or factory takes a complex
+        element count. The owner must keep storage alive across moves and
+        supported copies and expose mutable and const native slices via
+        owner[] or a contiguous vector's owner.lightScope.field.
+        Never use a borrowing adapter.
+    S = Inferred native FftRealSpec or FftComplexSpec for float or double.
+    spec = Transform requirements, including the requested length.
+Returns: A prepared value containing the specification and initialized
+    storage. Check result.length before use. It is zero for an
+    invalid spec or a short allocation. Zero table elements can be valid.
+Throws: Propagates owner construction errors.
++/
+auto prepareFft(alias Owner = void, S)(S spec)
+    if (is(Owner) || __traits(isTemplate, Owner))
+{
+    import std.traits : Unqual, isDynamicArray;
+    alias Layout = Unqual!S;
+    alias Z = Complex!(ScalarOf!Layout);
+    static if (is(Owner == void))
+    {
+        static if (is(Layout == FftRealSpec!(ScalarOf!Layout)))
+            alias Plan = FftRealPlan!(ScalarOf!Layout);
+        else alias Plan = FftComplexPlan!(ScalarOf!Layout);
+        return spec.length ? Plan(spec.length) : Plan.init;
+    }
+    else static if (__traits(isTemplate, Owner) && !is(Owner!Z))
+    {
+        alias Storage = typeof(Owner!Z(spec.tableLength));
+        static assert(!isDynamicArray!Storage, "Expected an owning container");
+        return Prepared!(Layout, Storage, Owner)(spec);
+    }
+    else static if (__traits(isTemplate, Owner))
+    {
+        alias Storage = Owner!Z;
+        return Prepared!(Layout, Storage)(spec);
+    }
+    else
+        return Prepared!(Layout, Owner)(spec);
+}
+
 private size_t totalWorkspace(T)(size_t tables, size_t scratch) @safe pure nothrow @nogc
 {
     return scratch > size_t.max / (Complex!T).sizeof - tables
@@ -1170,7 +1295,7 @@ private bool oneOffComplex(bool inverse, T)(scope const(Complex!T)[] input,
     return true;
 }
 
-private bool complexInto(bool inverse, T)(ref const FftComplexPlan!T plan,
+private bool complexInto(bool inverse, T, P)(ref const P plan,
     scope const(Complex!T)[] input, scope Complex!T[] output, scope Complex!T[] scratch)
     @safe pure nothrow @nogc
 {
@@ -1182,17 +1307,44 @@ private bool complexInto(bool inverse, T)(ref const FftComplexPlan!T plan,
         if (!disjoint(input, output)) return false;
         output[] = input[];
     }
-    plan.run!inverse(output, scratch);
+    static if (is(P == FftComplexPlan!T)) plan.run!inverse(output, scratch);
+    else static if (inverse) plan.spec.inverse(borrow(plan.tables), output, scratch);
+    else plan.spec.forward(borrow(plan.tables), output, scratch);
     return true;
 }
 
-private enum realCapable(P, T) = is(P == FftRealPlan!T) || is(P == FftComplexPlan!T);
+private enum complexCapable(P, T) = is(P == FftComplexPlan!T) ||
+    is(P : Prepared!(FftComplexSpec!T, O, F), O, alias F);
+private enum realCapable(P, T) = complexCapable!(P, T) || is(P == FftRealPlan!T) ||
+    is(P : Prepared!(FftRealSpec!T, O, F), O, alias F);
 
 private size_t realWork(bool inverse, P)(ref const P plan) @safe pure nothrow @nogc
 {
     static if (__traits(hasMember, P, "realScratchLength")) return plan.realScratchLength;
     else static if (inverse) return plan.scratchLength;
     else return plan.forwardScratchLength;
+}
+
+private O[] allocateTransform(alias execute, T, I, O, A)(ref A allocator,
+    scope const(I)[] input, size_t length, size_t count)
+{
+    import std.experimental.allocator : makeArray, dispose;
+
+    auto output = allocator.makeArray!O(length);
+    bool keep;
+    scope(exit) if (!keep && output.length) allocator.dispose(output);
+    if (output.length != length) return null;
+
+    {
+        Complex!T[] workspace;
+        if (count) workspace = allocator.makeArray!(Complex!T)(count);
+        scope(exit) if (workspace.length) allocator.dispose(workspace);
+        if (workspace.length != count) return null;
+
+        if (!execute(input, output, workspace)) return null;
+    }
+    keep = true;
+    return output;
 }
 
 private auto workspace(T)(size_t count) @safe pure nothrow
@@ -1235,6 +1387,7 @@ bool fftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe 
 
 /++ Params:
         T = float or double.
+        P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N complex samples, preserved unless used as output.
         output = Destination for N unscaled bins, DC first. May equal input exactly.
@@ -1244,9 +1397,9 @@ bool fftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe 
     Returns: True on success. Invalid sizes or overlap return false without
         modifying output. No allocation.
 +/
-bool fftInto(T, W)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input,
+bool fftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output, scope auto ref W scratch) @safe pure nothrow @nogc
-    if (is(W : Complex!T[]))
+    if (complexCapable!(P, T) && is(W : Complex!T[]))
 {
     return complexInto!(false, T)(plan, input, output, scratch);
 }
@@ -1265,14 +1418,16 @@ bool fftInto(T, W)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] inp
 
 /++ Params:
         T = float or double.
+        P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N complex samples, preserved unless used as output.
         output = Destination for N unscaled bins, DC first. May equal input exactly.
     Returns: True on success. Invalid sizes or overlap return false without
         modifying output. Allocates GC scratch when needed.
 +/
-bool fftInto(T)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input,
+bool fftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output) @safe pure nothrow
+    if (complexCapable!(P, T))
 {
     if (!plan.length || input.length != plan.length || output.length != plan.length)
         return false;
@@ -1281,12 +1436,14 @@ bool fftInto(T)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input,
 
 /++ Params:
         T = float or double.
+        P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N complex samples, preserved.
     Returns: New GC array containing N unscaled bins, DC first.
     Throws: Exception for an invalid plan or input length.
 +/
-Complex!T[] fft(T)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input) @safe
+Complex!T[] fft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe
+    if (complexCapable!(P, T))
 {
     enforce(plan.length && input.length == plan.length, "Incorrect fft input length");
     auto output = new Complex!T[plan.length];
@@ -1305,6 +1462,73 @@ Complex!T[] fft(T)(scope const(Complex!T)[] input) @safe
 {
     auto plan = FftComplexPlan!T(input.length);
     return fft(plan, input);
+}
+
+/++ Params:
+        T = float or double.
+        N = Positive sample count inferred from the array.
+        input = N complex samples, preserved.
+    Returns: A static array of N unscaled complex bins, DC first.
+        Temporary storage above 32 KiB uses the GC.
++/
+auto fft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure nothrow
+    if (scalar!T && N > 0)
+{
+    enum count = fftWorkspaceLength!T(N);
+    static assert(count != size_t.max, "Unsupported FFT length");
+    static if (count <= 32 * 1024 / Complex!T.sizeof)
+        Complex!T[count] work;
+    else
+        auto work = new Complex!T[count];
+    Complex!T[N] result;
+    const ok = fftInto(input[], result[], work[]);
+    assert(ok);
+    return result;
+}
+
+/++ Params:
+        A = Phobos-compatible allocator type.
+        T = float or double.
+        allocator = Supplies the result and temporary storage. Dispose the
+            returned array with this allocator before it goes out of scope.
+        input = N complex samples, preserved.
+    Returns: Native array of N unscaled complex bins, or null for invalid
+        lengths or short allocations. Temporary storage is released before return.
+    Throws: Propagates allocator exceptions.
++/
+Complex!T[] makeFft(A, T)(ref A allocator, scope const(Complex!T)[] input)
+    if (scalar!T)
+{
+    const count = fftWorkspaceLength!T(input.length);
+    if (count == size_t.max) return null;
+    alias Z = Complex!T;
+    return allocateTransform!(fftInto, T, Z, Z)(allocator, input, input.length, count);
+}
+
+/++ Params:
+        P = Prepared complex plan type.
+        plan = Reusable plan for the original sample count.
+        A = Phobos-compatible allocator type.
+        T = float or double.
+        allocator = Supplies the result and temporary storage. Dispose the
+            returned array with this allocator before it goes out of scope.
+        input = N complex samples, preserved.
+    Returns: Native array of N unscaled complex bins, or null for invalid
+        lengths or short allocations. Temporary storage is released before return.
+    Throws: Propagates allocator exceptions.
++/
+Complex!T[] makeFft(P, A, T)(ref const P plan, ref A allocator,
+    scope const(Complex!T)[] input)
+    if (complexCapable!(P, T))
+{
+    const n = plan.length;
+    if (!n || input.length != n) return null;
+    bool execute(scope const(Complex!T)[] x, scope Complex!T[] y, scope Complex!T[] w)
+    {
+        return fftInto(plan, x, y, w);
+    }
+    return allocateTransform!(execute, T, Complex!T, Complex!T)(allocator, input,
+        n, plan.scratchLength);
 }
 
 /++ Params:
@@ -1342,6 +1566,7 @@ bool ifftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe
 
 /++ Params:
         T = float or double.
+        P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N bins in natural order, preserved unless used as output.
         output = Destination for N normalized complex samples. May equal input exactly.
@@ -1351,23 +1576,25 @@ bool ifftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe
     Returns: True on success. Invalid sizes or overlap return false without
         modifying output. No allocation.
 +/
-bool ifftInto(T, W)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input,
+bool ifftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output, scope auto ref W scratch) @safe pure nothrow @nogc
-    if (is(W : Complex!T[]))
+    if (complexCapable!(P, T) && is(W : Complex!T[]))
 {
     return complexInto!(true, T)(plan, input, output, scratch);
 }
 
 /++ Params:
         T = float or double.
+        P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N bins in natural order, preserved unless used as output.
         output = Destination for N normalized complex samples. May equal input exactly.
     Returns: True on success. Invalid sizes or overlap return false without
         modifying output. Allocates GC scratch when needed.
 +/
-bool ifftInto(T)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input,
+bool ifftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output) @safe pure nothrow
+    if (complexCapable!(P, T))
 {
     if (!plan.length || input.length != plan.length || output.length != plan.length)
         return false;
@@ -1376,12 +1603,14 @@ bool ifftInto(T)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input
 
 /++ Params:
         T = float or double.
+        P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N bins in natural order, preserved.
     Returns: New GC array containing N normalized complex samples.
     Throws: Exception for an invalid plan or input length.
 +/
-Complex!T[] ifft(T)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input) @safe
+Complex!T[] ifft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe
+    if (complexCapable!(P, T))
 {
     enforce(plan.length && input.length == plan.length, "Incorrect ifft input length");
     auto output = new Complex!T[plan.length];
@@ -1400,6 +1629,73 @@ Complex!T[] ifft(T)(scope const(Complex!T)[] input) @safe
 {
     auto plan = FftComplexPlan!T(input.length);
     return ifft(plan, input);
+}
+
+/++ Params:
+        T = float or double.
+        N = Positive bin count inferred from the array.
+        input = N complex bins in natural order, preserved.
+    Returns: A static array of N normalized complex samples.
+        Temporary storage above 32 KiB uses the GC.
++/
+auto ifft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure nothrow
+    if (scalar!T && N > 0)
+{
+    enum count = fftWorkspaceLength!T(N);
+    static assert(count != size_t.max, "Unsupported FFT length");
+    static if (count <= 32 * 1024 / Complex!T.sizeof)
+        Complex!T[count] work;
+    else
+        auto work = new Complex!T[count];
+    Complex!T[N] result;
+    const ok = ifftInto(input[], result[], work[]);
+    assert(ok);
+    return result;
+}
+
+/++ Params:
+        A = Phobos-compatible allocator type.
+        T = float or double.
+        allocator = Supplies the result and temporary storage. Dispose the
+            returned array with this allocator before it goes out of scope.
+        input = N natural-order bins, preserved.
+    Returns: Native array of N normalized complex samples, or null for invalid
+        lengths or short allocations. Temporary storage is released before return.
+    Throws: Propagates allocator exceptions.
++/
+Complex!T[] makeIfft(A, T)(ref A allocator, scope const(Complex!T)[] input)
+    if (scalar!T)
+{
+    const count = fftWorkspaceLength!T(input.length);
+    if (count == size_t.max) return null;
+    alias Z = Complex!T;
+    return allocateTransform!(ifftInto, T, Z, Z)(allocator, input, input.length, count);
+}
+
+/++ Params:
+        P = Prepared complex plan type.
+        plan = Reusable plan for the original sample count.
+        A = Phobos-compatible allocator type.
+        T = float or double.
+        allocator = Supplies the result and temporary storage. Dispose the
+            returned array with this allocator before it goes out of scope.
+        input = N natural-order bins, preserved.
+    Returns: Native array of N normalized complex samples, or null for invalid
+        lengths or short allocations. Temporary storage is released before return.
+    Throws: Propagates allocator exceptions.
++/
+Complex!T[] makeIfft(P, A, T)(ref const P plan, ref A allocator,
+    scope const(Complex!T)[] input)
+    if (complexCapable!(P, T))
+{
+    const n = plan.length;
+    if (!n || input.length != n) return null;
+    bool execute(scope const(Complex!T)[] x, scope Complex!T[] y, scope Complex!T[] w)
+    {
+        return ifftInto(plan, x, y, w);
+    }
+    return allocateTransform!(execute, T, Complex!T, Complex!T)(allocator, input,
+        n, plan.scratchLength);
 }
 
 /++ Params:
@@ -1455,7 +1751,7 @@ bool rfftInto(T)(scope const(T)[] input, scope Complex!T[] output) @safe pure no
 
 /++ Params:
         T = float or double.
-        P = FftRealPlan!T or FftComplexPlan!T.
+        P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N real samples, preserved.
         output = Destination for N / 2 + 1 unscaled bins. Disjoint from input.
@@ -1475,7 +1771,13 @@ bool rfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
         work.length < realWork!false(plan) || !disjoint(input, output) ||
         !disjoint(input, work) || !disjoint(output, work)) return false;
     static if (is(P == FftComplexPlan!T)) plan.forwardReal(input, output, work);
-    else plan.forward(input, output, work);
+    else static if (is(P == FftRealPlan!T)) plan.forward(input, output, work);
+    else static if (complexCapable!(P, T))
+    {
+        scope view = FftComplexPlan!T(plan.spec, borrow(plan.tables));
+        view.forwardReal(input, output, work);
+    }
+    else plan.spec.forward(borrow(plan.tables), input, output, work);
     return true;
 }
 
@@ -1494,7 +1796,7 @@ bool rfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
 
 /++ Params:
         T = float or double.
-        P = FftRealPlan!T or FftComplexPlan!T.
+        P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N real samples, preserved.
         output = Destination for N / 2 + 1 unscaled bins. Disjoint from input.
@@ -1512,7 +1814,7 @@ bool rfftInto(P, T)(ref const P plan, scope const(T)[] input,
 
 /++ Params:
         T = float or double.
-        P = FftRealPlan!T or FftComplexPlan!T.
+        P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N real samples, preserved.
     Returns: New GC array containing N / 2 + 1 unscaled bins.
@@ -1538,6 +1840,81 @@ Complex!T[] rfft(T)(scope const(T)[] input) @safe
 {
     auto plan = FftRealPlan!T(input.length);
     return rfft(plan, input);
+}
+
+/++ Params:
+        T = float or double.
+        N = Positive sample count inferred from the array.
+        input = N real samples, preserved.
+    Returns: A static array of N / 2 + 1 unscaled complex bins, DC first.
+        Temporary storage above 32 KiB uses the GC.
++/
+auto rfft(T, size_t N)(scope auto ref const(T)[N] input) @safe pure nothrow
+    if (scalar!T && N > 0)
+{
+    enum count = rfftWorkspaceLength!T(N);
+    static assert(count != size_t.max, "Unsupported FFT length");
+    static if (count <= 32 * 1024 / Complex!T.sizeof)
+        Complex!T[count] work;
+    else
+        auto work = new Complex!T[count];
+    Complex!T[N / 2 + 1] result;
+    const ok = rfftInto(input[], result[], work[]);
+    assert(ok);
+    return result;
+}
+
+///
+@safe pure nothrow @nogc unittest
+{
+    double[8] signal = [1, 2, 3, 4, 5, 6, 7, 8];
+    auto bins = rfft(signal);
+    static assert(is(typeof(bins) == Complex!double[5]));
+    assert(bins[0] == Complex!double(36, 0));
+}
+
+/++ Params:
+        A = Phobos-compatible allocator type.
+        T = float or double.
+        allocator = Supplies both output and temporary storage. Keep it alive
+            until the returned array has been disposed with the same allocator.
+        input = Preserved N real samples.
+    Returns: Native array of N / 2 + 1 unscaled complex bins, or null on invalid lengths
+        or a short allocation. Temporary storage is disposed before return.
+    Throws: Propagates allocator exceptions.
++/
+Complex!T[] makeRfft(A, T)(ref A allocator, scope const(T)[] input)
+    if (scalar!T)
+{
+    const count = rfftWorkspaceLength!T(input.length);
+    if (count == size_t.max) return null;
+    return allocateTransform!(rfftInto, T, T, Complex!T)(allocator, input, input.length / 2 + 1, count);
+}
+
+/++ Params:
+        P = Prepared real or complex plan type.
+        plan = Reusable plan for the original sample count.
+        A = Phobos-compatible allocator type.
+        T = float or double.
+        allocator = Supplies both output and temporary storage. Keep it alive
+            until the returned array has been disposed with the same allocator.
+        input = Preserved N real samples.
+    Returns: Native array of N / 2 + 1 unscaled complex bins, or null on invalid lengths
+        or a short allocation. Temporary storage is disposed before return.
+    Throws: Propagates allocator exceptions.
++/
+Complex!T[] makeRfft(P, A, T)(ref const P plan, ref A allocator,
+    scope const(T)[] input)
+    if (realCapable!(P, T))
+{
+    const n = plan.length;
+    if (!n || input.length != n) return null;
+    bool execute(scope const(T)[] x, scope Complex!T[] y, scope Complex!T[] w)
+    {
+        return rfftInto(plan, x, y, w);
+    }
+    return allocateTransform!(execute, T, T, Complex!T)(allocator, input,
+        n / 2 + 1, realWork!false(plan));
 }
 
 /++ Params:
@@ -1583,7 +1960,7 @@ bool irfftInto(T)(scope const(Complex!T)[] input, scope T[] output) @safe pure n
 
 /++ Params:
         T = float or double.
-        P = FftRealPlan!T or FftComplexPlan!T.
+        P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N / 2 + 1 nonnegative bins, preserved.
         output = Destination for N normalized real samples. Disjoint from input.
@@ -1603,13 +1980,19 @@ bool irfftInto(P, T, W)(ref const P plan, scope const(Complex!T)[] input,
         work.length < realWork!true(plan) || !disjoint(input, output) ||
         !disjoint(input, work) || !disjoint(output, work)) return false;
     static if (is(P == FftComplexPlan!T)) plan.inverseReal(input, output, work);
-    else plan.inverse(input, output, work);
+    else static if (is(P == FftRealPlan!T)) plan.inverse(input, output, work);
+    else static if (complexCapable!(P, T))
+    {
+        scope view = FftComplexPlan!T(plan.spec, borrow(plan.tables));
+        view.inverseReal(input, output, work);
+    }
+    else plan.spec.inverse(borrow(plan.tables), input, output, work);
     return true;
 }
 
 /++ Params:
         T = float or double.
-        P = FftRealPlan!T or FftComplexPlan!T.
+        P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N / 2 + 1 nonnegative bins, preserved.
         output = Destination for N normalized real samples. Disjoint from input.
@@ -1627,7 +2010,7 @@ bool irfftInto(P, T)(ref const P plan, scope const(Complex!T)[] input,
 
 /++ Params:
         T = float or double.
-        P = FftRealPlan!T or FftComplexPlan!T.
+        P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N / 2 + 1 nonnegative bins, preserved.
     Returns: New GC array containing N normalized real samples.
@@ -1655,6 +2038,87 @@ T[] irfft(T)(scope const(Complex!T)[] input, size_t n) @safe
     enforce(input.length == n / 2 + 1, "Incorrect half-spectrum length");
     auto plan = FftRealPlan!T(n);
     return irfft(plan, input);
+}
+
+/++ Params:
+        N = Original positive real length, supplied explicitly to resolve parity.
+        T = float or double.
+        M = Inferred number of bins, exactly N / 2 + 1.
+        input = Preserved half spectrum. Imaginary DC and even-length Nyquist
+            components are ignored.
+    Returns: A static array of N normalized real samples.
+        Temporary storage above 32 KiB uses the GC.
++/
+auto irfft(size_t N, T, size_t M)(scope auto ref const(Complex!T)[M] input) @safe pure nothrow
+    if (scalar!T && N > 0 && M == N / 2 + 1)
+{
+    enum count = irfftWorkspaceLength!T(N);
+    static assert(count != size_t.max, "Unsupported FFT length");
+    static if (count <= 32 * 1024 / Complex!T.sizeof)
+        Complex!T[count] work;
+    else
+        auto work = new Complex!T[count];
+    T[N] result;
+    const ok = irfftInto(input[], result[], work[]);
+    assert(ok);
+    return result;
+}
+
+///
+@safe pure nothrow @nogc unittest
+{
+    import std.math : abs;
+    double[9] signal = [0, 0, 0, 0, 0, 0, 0, 0, 1];
+    auto bins = rfft(signal);
+    static assert(is(typeof(bins) == Complex!double[5]));
+    auto back = irfft!9(bins);
+    static assert(is(typeof(back) == double[9]));
+    foreach (i, x; back) assert(abs(x - signal[i]) < 1e-12);
+}
+
+/++ Params:
+        A = Phobos-compatible allocator type.
+        T = float or double.
+        allocator = Supplies both output and temporary storage. Keep it alive
+            until the returned array has been disposed with the same allocator.
+        input = Preserved N / 2 + 1 nonnegative bins.
+        n = Original positive real sample count N.
+    Returns: Native array of N normalized real samples, or null on invalid lengths
+        or a short allocation. Temporary storage is disposed before return.
+    Throws: Propagates allocator exceptions.
++/
+T[] makeIrfft(A, T)(ref A allocator, scope const(Complex!T)[] input, size_t n)
+    if (scalar!T)
+{
+    const count = irfftWorkspaceLength!T(n);
+    if (count == size_t.max || input.length != n / 2 + 1) return null;
+    return allocateTransform!(irfftInto, T, Complex!T, T)(allocator, input, n, count);
+}
+
+/++ Params:
+        P = Prepared real or complex plan type.
+        plan = Reusable plan for the original sample count.
+        A = Phobos-compatible allocator type.
+        T = float or double.
+        allocator = Supplies both output and temporary storage. Keep it alive
+            until the returned array has been disposed with the same allocator.
+        input = Preserved N / 2 + 1 nonnegative bins.
+    Returns: Native array of N normalized real samples, or null on invalid lengths
+        or a short allocation. Temporary storage is disposed before return.
+    Throws: Propagates allocator exceptions.
++/
+T[] makeIrfft(P, A, T)(ref const P plan, ref A allocator,
+    scope const(Complex!T)[] input)
+    if (realCapable!(P, T))
+{
+    const n = plan.length;
+    if (!n || input.length != n / 2 + 1) return null;
+    bool execute(scope const(Complex!T)[] x, scope T[] y, scope Complex!T[] w)
+    {
+        return irfftInto(plan, x, y, w);
+    }
+    return allocateTransform!(execute, T, Complex!T, T)(allocator, input,
+        n, realWork!true(plan));
 }
 
 ///

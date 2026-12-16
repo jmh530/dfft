@@ -1,0 +1,304 @@
+module allocation;
+import dfft;
+import core.lifetime : move;
+import std.experimental.allocator : dispose;
+import std.experimental.allocator.building_blocks.region : InSituRegion;
+import std.experimental.allocator.mallocator : Mallocator;
+import std.complex : Complex, abs;
+import std.math : abs;
+import core.memory : GC;
+
+private void check(T, size_t n)() @safe pure nothrow @nogc
+{
+    alias Z = Complex!T;
+    T[n] signal;
+    Z[n] data;
+    foreach (i; 0 .. n)
+    {
+        signal[i] = T(i == n - 1);
+        data[i] = Z(signal[i], -signal[i]);
+    }
+    const original = signal;
+    const copy = data;
+    auto bins = rfft(signal);
+    auto full = fft(data);
+    static assert(is(typeof(bins) == Z[n / 2 + 1]));
+    static assert(is(typeof(full) == Z[n]));
+    static assert(!__traits(compiles, irfft!(n + 2)(bins)));
+    assert(signal == original && data == copy);
+    assert(abs(bins[0].re - 1) < 100 * T.epsilon);
+    assert(abs(full[0] - Z(1, -1)) < 100 * T.epsilon);
+    const spectrum = bins;
+    const entire = full;
+    auto realBack = irfft!n(spectrum);
+    auto complexBack = ifft(entire);
+    static assert(is(typeof(realBack) == T[n]));
+    static assert(is(typeof(complexBack) == Z[n]));
+    foreach (i; 0 .. n)
+    {
+        assert(abs(realBack[i] - signal[i]) < 100 * T.epsilon);
+        assert(abs(complexBack[i] - data[i]) < 100 * T.epsilon);
+    }
+}
+
+private void checkDynamic() @safe
+{
+    immutable double[8] signal = [1, 2, 3, 4, 5, 6, 7, 8];
+    auto bins = rfft(signal);
+    static assert(is(typeof(bins) == Sample[5]));
+    static assert(is(typeof(rfft([1.0, 2.0])) == Sample[2]));
+    auto dynamicBins = rfft(signal[]);
+    static assert(is(typeof(dynamicBins) == Sample[]));
+    assert(dynamicBins == bins[]);
+    auto back = irfft(bins, signal.length);
+    static assert(is(typeof(back) == double[]));
+    foreach (i, x; back) assert(abs(x - signal[i]) < 1e-12);
+    auto complexBins = fft(bins[]);
+    static assert(is(typeof(complexBins) == Sample[]));
+    assert(complexBins == fft(bins)[]);
+    auto values = ifft(complexBins);
+    static assert(is(typeof(values) == Sample[]));
+    assert(values == ifft(fft(bins))[]);
+}
+
+private void checkWorkspace(T, size_t n)() @system
+{
+    alias Z = Complex!T;
+    enum spec = FftRealPlan!T.requirements(n);
+    enum forwardBytes = (spec.tableLength + spec.forwardScratchLength) * Z.sizeof;
+    enum inverseBytes = (spec.tableLength + spec.scratchLength) * Z.sizeof;
+    T[n] signal;
+    signal[] = 0;
+    signal[1] = 1;
+    const before = GC.allocatedInCurrentThread;
+    auto bins = rfft(signal);
+    const middle = GC.allocatedInCurrentThread;
+    auto back = irfft!n(bins);
+    const after = GC.allocatedInCurrentThread;
+    static assert(is(typeof(back) == T[n]));
+    assert((middle > before) == (forwardBytes > 32 * 1024));
+    assert((after > middle) == (inverseBytes > 32 * 1024));
+    foreach (i, x; back) assert(abs(x - signal[i]) < 100 * T.epsilon);
+
+}
+
+private void checkComplexHeap() @system
+{
+    Sample[511] signal;
+    signal[] = Sample(0, 0);
+    signal[1] = Sample(1, -1);
+    const before = GC.allocatedInCurrentThread;
+    auto bins = fft(signal);
+    const middle = GC.allocatedInCurrentThread;
+    auto back = ifft(bins);
+    assert(middle > before && GC.allocatedInCurrentThread > middle);
+    foreach (i, z; back) assert(abs(z - signal[i]) < 1e-12);
+}
+
+private void checkAllocator(A)(ref A allocator) @system @nogc
+{
+    double[22] x;
+    x[] = 0;
+    x[1] = 1;
+    auto bins = makeRfft(allocator, x);
+    assert(bins.length == 12);
+    scope(exit) allocator.dispose(bins);
+    auto back = makeIrfft(allocator, bins, x.length);
+    assert(back.length == x.length);
+    scope(exit) allocator.dispose(back);
+    foreach (i, v; back) assert(abs(v - x[i]) < 1e-12);
+}
+
+private void checkFailures() @system @nogc
+{
+    static assert(rfftWorkspaceLength!double(0) == size_t.max);
+    static assert(irfftWorkspaceLength!float(size_t.max) == size_t.max);
+    static assert(irfftWorkspaceLength!double(1) == 0);
+    double[22] x;
+    Sample[12] bins;
+    x[] = 1;
+    bins[] = Sample(1, 0);
+    // Enough for either result, but never enough for the workspace.
+    InSituRegion!(bins.sizeof, Sample.alignof) small;
+    assert(makeRfft(small, x) is null);
+    assert(makeIrfft(small, bins, x.length) is null);
+    assert(makeIrfft(small, bins, 7) is null);
+    auto reclaimed = small.allocate(bins.sizeof);
+    assert(reclaimed.length == bins.sizeof);
+    assert(makeRfft(small, x) is null);
+    small.deallocate(reclaimed);
+
+    // Exactly one result fits and a singleton has no workspace.
+    InSituRegion!(Sample.sizeof, Sample.alignof) single;
+    auto dc = makeRfft(single, x[0 .. 1]);
+    assert(dc.length == 1 && dc[0] == Sample(1, 0));
+    single.dispose(dc);
+}
+
+private struct TrackingAllocator
+{
+    enum alignment = Mallocator.alignment;
+    size_t requests, releases;
+    bool failWorkspace;
+
+    void[] allocate(size_t bytes)
+    {
+        ++requests;
+        if (failWorkspace && requests == 2) throw new Exception("workspace");
+        return Mallocator.instance.allocate(bytes);
+    }
+
+    bool deallocate(void[] memory)
+    {
+        ++releases;
+        return Mallocator.instance.deallocate(memory);
+    }
+}
+
+private void checkCleanup()
+{
+    TrackingAllocator allocator;
+    float[8] x;
+    x[] = 1;
+    auto bins = makeRfft(allocator, x);
+    static assert(is(typeof(bins) == Complex!float[]));
+    assert(bins.length == 5 && allocator.requests == 2 && allocator.releases == 1);
+    auto back = makeIrfft(allocator, bins, x.length);
+    static assert(is(typeof(back) == float[]));
+    assert(back == x[] && allocator.requests == 4 && allocator.releases == 2);
+    allocator.dispose(back);
+    allocator.dispose(bins);
+    assert(allocator.releases == 4);
+
+    auto plan = prepareFft(FftComplexPlan!float.requirements(8));
+    assert(plan.length == 8 && !plan.scratchLength);
+    Complex!float[8] data;
+    data[] = Complex!float(1, 0);
+    auto full = plan.makeFft(allocator, data);
+    assert(allocator.requests == 5 && allocator.releases == 4);
+    assert(plan.makeIfft(allocator, full[1 .. $]) is null);
+    assert(allocator.requests == 5);
+    auto restored = makeIfft(allocator, full);
+    assert(restored == data[]);
+    auto again = makeFft(allocator, restored);
+    assert(again == full);
+    allocator.dispose(again);
+    allocator.dispose(restored);
+    allocator.dispose(full);
+    assert(allocator.requests == allocator.releases);
+    assert(!prepareFft(FftRealSpec!float.init).length);
+
+    TrackingAllocator failing;
+    failing.failWorkspace = true;
+    try
+    {
+        makeRfft(failing, x);
+        assert(0);
+    }
+    catch (Exception e)
+    {
+        assert(e.msg == "workspace" && failing.releases == 1);
+    }
+}
+
+// Storage travels inside the value. Returning, copying or moving a plan
+// must not leave it pointing into the original object's static array.
+private struct InlineTables(Z, size_t capacity)
+{
+    private Z[capacity] data;
+    this(size_t count) @safe pure nothrow @nogc
+    {
+        // An undersized array lets the factory report a short allocation.
+    }
+    inout(Z)[] opIndex() inout return scope @safe pure nothrow @nogc
+    {
+        return data[];
+    }
+}
+
+// Instrument a move-only C heap owner. Only this type knows how to free
+// its storage. Restrict creation and destruction to system code.
+private struct HeapTables(Z)
+{
+    import core.stdc.stdlib : malloc, free;
+    static size_t allocated, freed;
+    private Z[] data;
+    @disable this(this);
+
+    this(size_t count) @system nothrow @nogc
+    {
+        if (!count || count > size_t.max / Z.sizeof) return;
+        auto ptr = cast(Z*) malloc(count * Z.sizeof);
+        if (!ptr) return;
+        data = ptr[0 .. count];
+        ++allocated;
+    }
+
+    ~this() @system nothrow @nogc
+    {
+        if (data.length)
+        {
+            free(data.ptr);
+            ++freed;
+        }
+    }
+
+    inout(Z)[] opIndex() inout return scope @safe pure nothrow @nogc
+    {
+        return data;
+    }
+}
+
+private void checkOwners() @system @nogc
+{
+    enum spec = FftRealPlan!double.requirements(22);
+    alias Inline = InlineTables!(Sample, spec.tableLength());
+    auto original = prepareFft!Inline(spec);
+    auto plan = original;
+    destroy(original);
+    double[22] x;
+    x[] = 1;
+    auto bins = plan.makeRfft(Mallocator.instance, x);
+    scope(exit) Mallocator.instance.dispose(bins);
+    auto back = plan.makeIrfft(Mallocator.instance, bins);
+    scope(exit) Mallocator.instance.dispose(back);
+    foreach (v; back) assert(abs(v - 1) < 1e-12);
+    auto shortPlan = prepareFft!(InlineTables!(Sample, 1))(spec);
+    assert(!shortPlan.length);
+    {
+        auto heap = prepareFft!HeapTables(FftComplexPlan!double.requirements(8));
+        auto moved = move(heap);
+        Sample[8] data;
+        data[] = Sample(1, 0);
+        auto spectrum = moved.makeFft(Mallocator.instance, data);
+        scope(exit) Mallocator.instance.dispose(spectrum);
+        auto restored = moved.makeIfft(Mallocator.instance, spectrum);
+        scope(exit) Mallocator.instance.dispose(restored);
+        assert(restored == data[]);
+        Sample[5] half;
+        Sample[8] work;
+        assert(moved.rfftInto(x[0 .. 8], half, work));
+        assert(moved.irfftInto(half, x[0 .. 8], work));
+    }
+    assert(HeapTables!Sample.allocated == 1 && HeapTables!Sample.freed == 1);
+}
+
+void main()
+{
+    checkOwners();
+    checkCleanup();
+    checkFailures();
+    checkAllocator(Mallocator.instance);
+    InSituRegion!4096 region;
+    checkAllocator(region);
+    static foreach (n; [1, 2, 7, 8, 9, 22, 97, 240])
+    {
+        check!(float, n)();
+        check!(double, n)();
+    }
+    checkDynamic();
+    checkComplexHeap();
+    static foreach (n; [511, 512, 513, 2048, 4096, 8192])
+        checkWorkspace!(double, n)();
+    checkWorkspace!(float, 511)();
+}

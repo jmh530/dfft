@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added fixed-array results for one-off transforms, including `irfft!N` for a known real length. Use `makeFft`, `makeIfft`, `makeRfft` and `makeIrfft` with a Phobos allocator. Choose reusable table storage separately with `prepareFft!Owner`.
+
 - Consolidated the native plans into `FftComplexPlan!T` and `FftRealPlan!T`. Their `requirements(n)` queries return `FftComplexSpec!T` and `FftRealSpec!T`. Powers of two use radix two internally.
 - Replaced `inverseFft` with `ifft`. Use `plan.fftInto(x, x, scratch)` for in-place complex execution or `plan.fftInto(x, bins, scratch)` for a separate result. All four transforms have one-off and prepared allocating and checked destination forms.
 - For real data on a complex plan, use `realBins` and `realScratchLength`. Its `bins` now counts the full complex spectrum.

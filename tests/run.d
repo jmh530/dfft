@@ -34,6 +34,7 @@ int main(string[] args)
         if (run(flags ~ ["-unittest", "-run", "tests/main.d"])) return 1;
         flags ~= "-preview=dip1000";
         if (run(flags ~ ["-unittest", "-run", "tests/main.d"])) return 1;
+        if (run(flags ~ ["-run", "tests/allocation.d"])) return 1;
         if (run(flags ~ ["-O", "-release", "-run", "tests/checked.d"])) return 1;
         if (run(flags ~ ["-O", "-run", "tests/sweep.d"])) return 1;
         foreach (file; examples)
