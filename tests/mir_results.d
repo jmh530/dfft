@@ -4,7 +4,13 @@ import dfft;
 import dfft_mir;
 import mir.ndslice.allocation : rcslice;
 import mir.rc.array : RCArray;
+import std.complex : abs;
 import std.math : abs;
+
+private auto withoutDC(scope const(double)[] x) @safe @nogc
+{
+    return rcRfft(x).asSlice[1 .. $];
+}
 
 void main() @safe @nogc
 {
@@ -12,26 +18,39 @@ void main() @safe @nogc
     auto bins = rcRfft(x);
     static assert(is(typeof(bins) == RCArray!Sample));
     auto back = rcIrfft(bins, x.length);
+    static assert(is(typeof(back) == RCArray!double));
     foreach (i, v; back[]) assert(abs(v - x[i]) < 1e-12);
     assert(!rcIrfft(bins, 10).length);
 
     auto plan = prepareFft!RCArray(FftRealPlan!double.requirements(7));
-    auto signal = rcslice!double(7);
+    auto padded = rcslice!double(9);
+    auto signal = padded[1 .. $-1];
     signal.lightScope.field[] = x[];
     auto half = plan.rcRfft(signal);
-    static assert(is(typeof(half) == typeof(rcslice!Sample(4))));
-    auto restored = plan.rcIrfft(half);
-    foreach (i, v; restored.lightScope.field) assert(abs(v - x[i]) < 1e-12);
+    static assert(is(typeof(half) == RCArray!Sample));
+    auto view = half.asSlice;
+    assert(view.lightScope.field.ptr == half[].ptr);
+    auto restored = plan.rcIrfft(view);
+    static assert(is(typeof(restored) == RCArray!double));
+    foreach (i, v; restored[]) assert(abs(v - x[i]) < 1e-12);
+    auto retained = withoutDC(x);
+    assert(retained.lightScope.field == bins[][1 .. $]);
+    auto invalid = plan.rcRfft(padded);
+    assert(!invalid.length && !invalid.asSlice.length);
 
     auto complexPlan = prepareFft!rcslice(FftComplexPlan!double.requirements(4));
-    auto spectrum = complexPlan.rcFft(half);
-    auto values = complexPlan.rcIfft(spectrum);
+    auto spectrum = complexPlan.rcFft(view);
+    auto values = complexPlan.rcIfft(spectrum.asSlice);
+    static assert(is(typeof(spectrum) == RCArray!Sample));
+    static assert(is(typeof(values) == RCArray!Sample));
     assert(values.length == 4);
-    auto full = rcFft(bins);
-    auto original = rcIfft(full);
+    auto full = rcFft(bins.asSlice);
+    auto original = rcIfft(full.asSlice);
+    static assert(is(typeof(full) == RCArray!Sample));
+    static assert(is(typeof(original) == RCArray!Sample));
     foreach (i; 0 .. bins.length)
     {
-        assert(abs(original[i].re - bins[i].re) < 1e-12);
-        assert(abs(values[i].im - bins[i].im) < 1e-12);
+        assert(abs(original[i] - bins[i]) < 1e-12);
+        assert(abs(values[i] - bins[i]) < 1e-12);
     }
 }

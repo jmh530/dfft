@@ -1,4 +1,16 @@
-/// Contiguous Mir buffers and optional reference-counted FFT results.
+/++
+Contiguous Mir buffers and reference-counted FFT results.
+
+All RC transforms return an RCArray, including calls on a prepared plan.
+Use `bins.asSlice` for a Mir vector that shares ownership. A subview
+such as `bins.asSlice[1 .. $]` retains the allocation. Both operations
+share the original data without copying the elements.
+
+`bins[]` borrows the native array. Keep an owner alive for every use
+of that array. Returning `bins[]` from a function that owns the last
+reference can leave the caller with a dangling slice, even in @safe code.
+Return `bins` or `bins.asSlice` instead.
++/
 module dfft_mir;
 
 import dfft;
@@ -19,7 +31,7 @@ private auto vector(A)(return scope ref A input)
     }
 }
 
-private auto transform(alias execute, O, T, A, I)(scope const(I)[] input,
+private auto transform(alias execute, O, T, I)(scope const(I)[] input,
     size_t length, size_t count) @safe @nogc
 {
     import mir.rc.array : RCArray;
@@ -31,15 +43,14 @@ private auto transform(alias execute, O, T, A, I)(scope const(I)[] input,
         auto work = RCArray!(Complex!T)(count);
         if (!execute(input, output[], work[])) output = typeof(output).init;
     }
-    static if (isDynamicArray!(typeof(A.init[]))) return output;
-    else return output.asSlice;
+    return output;
 }
 
 /++ Params:
         A = Native array, RCArray or contiguous Mir vector of Complex!T, T float or double.
         input = Preserved N samples.
-    Returns: N unscaled bins in an RCArray for arrays or an RC slice
-        for Mir vectors. Invalid lengths give an empty result. Temporary storage is RC.
+    Returns: `RCArray!(Complex!T)` containing N unscaled bins.
+        Invalid lengths give an empty owner. Temporary storage is reference counted.
     Throws: Propagates Mir allocation errors.
 +/
 auto rcFft(A)(scope auto ref A input) @safe @nogc
@@ -47,7 +58,7 @@ auto rcFft(A)(scope auto ref A input) @safe @nogc
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = fftWorkspaceLength!T(x.length);
-    return transform!(dfft.fftInto, Complex!T, T, A)(x,
+    return transform!(dfft.fftInto, Complex!T, T)(x,
         x.length, count);
 }
 
@@ -56,8 +67,8 @@ auto rcFft(A)(scope auto ref A input) @safe @nogc
         P = Prepared complex plan type.
         plan = Reusable plan for N samples.
         input = Preserved N samples.
-    Returns: N unscaled bins in an RCArray for arrays or an RC slice
-        for Mir vectors. Invalid lengths give an empty result. Temporary storage is RC.
+    Returns: `RCArray!(Complex!T)` containing N unscaled bins.
+        Invalid lengths give an empty owner. Temporary storage is reference counted.
     Throws: Propagates Mir allocation errors.
 +/
 auto rcFft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
@@ -71,15 +82,15 @@ auto rcFft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
         return dfft.fftInto(plan, a, b, w);
     }
     const count = plan.scratchLength;
-    return transform!(execute, Complex!T, T, A)(x,
+    return transform!(execute, Complex!T, T)(x,
         x.length == plan.length ? plan.length : 0, count);
 }
 
 /++ Params:
         A = Native array, RCArray or contiguous Mir vector of Complex!T, T float or double.
         input = Preserved N bins.
-    Returns: N normalized samples in an RCArray for arrays or an RC slice
-        for Mir vectors. Invalid lengths give an empty result. Temporary storage is RC.
+    Returns: `RCArray!(Complex!T)` containing N normalized samples.
+        Invalid lengths give an empty owner. Temporary storage is reference counted.
     Throws: Propagates Mir allocation errors.
 +/
 auto rcIfft(A)(scope auto ref A input) @safe @nogc
@@ -87,7 +98,7 @@ auto rcIfft(A)(scope auto ref A input) @safe @nogc
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = fftWorkspaceLength!T(x.length);
-    return transform!(dfft.ifftInto, Complex!T, T, A)(x,
+    return transform!(dfft.ifftInto, Complex!T, T)(x,
         x.length, count);
 }
 
@@ -96,8 +107,8 @@ auto rcIfft(A)(scope auto ref A input) @safe @nogc
         P = Prepared complex plan type.
         plan = Reusable plan for N samples.
         input = Preserved N bins.
-    Returns: N normalized samples in an RCArray for arrays or an RC slice
-        for Mir vectors. Invalid lengths give an empty result. Temporary storage is RC.
+    Returns: `RCArray!(Complex!T)` containing N normalized samples.
+        Invalid lengths give an empty owner. Temporary storage is reference counted.
     Throws: Propagates Mir allocation errors.
 +/
 auto rcIfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
@@ -111,15 +122,15 @@ auto rcIfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
         return dfft.ifftInto(plan, a, b, w);
     }
     const count = plan.scratchLength;
-    return transform!(execute, Complex!T, T, A)(x,
+    return transform!(execute, Complex!T, T)(x,
         x.length == plan.length ? plan.length : 0, count);
 }
 
 /++ Params:
         A = Native array, RCArray or contiguous Mir vector of T, T float or double.
         input = Preserved N samples.
-    Returns: N / 2 + 1 unscaled bins in an RCArray for arrays or an RC slice
-        for Mir vectors. Invalid lengths give an empty result. Temporary storage is RC.
+    Returns: `RCArray!(Complex!T)` containing N / 2 + 1 unscaled bins.
+        Invalid lengths give an empty owner. Temporary storage is reference counted.
     Throws: Propagates Mir allocation errors.
 +/
 auto rcRfft(A)(scope auto ref A input) @safe @nogc
@@ -127,7 +138,7 @@ auto rcRfft(A)(scope auto ref A input) @safe @nogc
     scope x = vector(input);
     alias T = Unqual!(typeof(x[0]));
     const count = rfftWorkspaceLength!T(x.length);
-    return transform!(dfft.rfftInto, Complex!T, T, A)(x,
+    return transform!(dfft.rfftInto, Complex!T, T)(x,
         x.length / 2 + 1, count);
 }
 
@@ -136,8 +147,8 @@ auto rcRfft(A)(scope auto ref A input) @safe @nogc
         P = Prepared real or complex plan type.
         plan = Reusable plan for N samples.
         input = Preserved N samples.
-    Returns: N / 2 + 1 unscaled bins in an RCArray for arrays or an RC slice
-        for Mir vectors. Invalid lengths give an empty result. Temporary storage is RC.
+    Returns: `RCArray!(Complex!T)` containing N / 2 + 1 unscaled bins.
+        Invalid lengths give an empty owner. Temporary storage is reference counted.
     Throws: Propagates Mir allocation errors.
 +/
 auto rcRfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
@@ -152,7 +163,7 @@ auto rcRfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
     }
     static if (__traits(hasMember, P, "realScratchLength")) const count = plan.realScratchLength;
     else const count = plan.forwardScratchLength;
-    return transform!(execute, Complex!T, T, A)(x,
+    return transform!(execute, Complex!T, T)(x,
         x.length == plan.length ? plan.length / 2 + 1 : 0, count);
 }
 
@@ -160,8 +171,8 @@ auto rcRfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
         A = Native array, RCArray or contiguous Mir vector of Complex!T, T float or double.
         input = Preserved N / 2 + 1 bins.
         n = Original positive sample count N.
-    Returns: N normalized samples in an RCArray for arrays or an RC slice
-        for Mir vectors. Invalid lengths give an empty result. Temporary storage is RC.
+    Returns: `RCArray!T` containing N normalized samples.
+        Invalid lengths give an empty owner. Temporary storage is reference counted.
     Throws: Propagates Mir allocation errors.
 +/
 auto rcIrfft(A)(scope auto ref A input, size_t n) @safe @nogc
@@ -169,7 +180,7 @@ auto rcIrfft(A)(scope auto ref A input, size_t n) @safe @nogc
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = irfftWorkspaceLength!T(n);
-    return transform!(dfft.irfftInto, T, T, A)(x,
+    return transform!(dfft.irfftInto, T, T)(x,
         x.length == n / 2 + 1 ? n : 0, count);
 }
 
@@ -178,8 +189,8 @@ auto rcIrfft(A)(scope auto ref A input, size_t n) @safe @nogc
         P = Prepared real or complex plan type.
         plan = Reusable plan for N samples.
         input = Preserved N / 2 + 1 bins.
-    Returns: N normalized samples in an RCArray for arrays or an RC slice
-        for Mir vectors. Invalid lengths give an empty result. Temporary storage is RC.
+    Returns: `RCArray!T` containing N normalized samples.
+        Invalid lengths give an empty owner. Temporary storage is reference counted.
     Throws: Propagates Mir allocation errors.
 +/
 auto rcIrfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
@@ -194,7 +205,7 @@ auto rcIrfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
     }
     static if (__traits(hasMember, P, "realScratchLength")) const count = plan.realScratchLength;
     else const count = plan.scratchLength;
-    return transform!(execute, T, T, A)(x,
+    return transform!(execute, T, T)(x,
         x.length == plan.length / 2 + 1 ? plan.length : 0, count);
 }
 

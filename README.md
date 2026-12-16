@@ -30,7 +30,7 @@ Run `dub build` and `dub test` from this directory. See the [complete example](e
 | Fixed result for `double[8] x` | `rfft(x)` | `plan.rfft(x)` |
 | New GC result for a slice | `rfft(x[])` | `plan.rfft(x[])` |
 | Phobos allocator | `makeRfft(allocator, x)` | `plan.makeRfft(allocator, x)` |
-| Optional Mir reference counting | `rcRfft(x)` | `plan.rcRfft(x)` |
+| Optional Mir `RCArray` result | `rcRfft(x)` | `plan.rcRfft(x)` |
 | Existing destination | `rfftInto(x, bins)` | `plan.rfftInto(x, bins)` |
 | All temporary storage supplied | `rfftInto(x, bins, work)` | `plan.rfftInto(x, bins, scratch)` |
 
@@ -86,7 +86,80 @@ void main() @safe
 
 ### Reference-counted results
 
-Add `mir-algorithm` to the calling project and import `dfft_mir` for `rcFft`, `rcIfft`, `rcRfft` and `rcIrfft`. Native arrays and Mir `RCArray` inputs produce an `RCArray`. Contiguous one-dimensional Mir slices produce an RC slice. Invalid lengths return empty results. Each call uses reference counting for the result and any temporary storage. Table ownership is independent.
+**All four RC transforms return an `RCArray`**, whether you pass a native array, an `RCArray`, a Mir slice or an RC slice. This also applies to prepared calls. Add `mir-algorithm` to the calling project and import `dfft` and `dfft_mir`.
+
+| One-off | Prepared | Result for precision `T` and signal length `n` |
+| --- | --- | --- |
+| `rcFft(x)` | `plan.rcFft(x)` | `RCArray!(Complex!T)` of `n` complex bins |
+| `rcIfft(bins)` | `plan.rcIfft(bins)` | `RCArray!(Complex!T)` of `n` complex samples |
+| `rcRfft(x)` | `plan.rcRfft(x)` | `RCArray!(Complex!T)` of `n / 2 + 1` complex bins |
+| `rcIrfft(bins, n)` | `plan.rcIrfft(bins)` | `RCArray!T` of `n` real samples |
+
+Invalid lengths return an empty owner. Check `length` before indexing or slicing. Each call uses reference counting for the result and any temporary storage. The examples use `@nogc` and still allocate reference-counted memory. For repeated calls with no allocations, reuse buffers with the explicit-workspace `Into` operations above.
+
+#### Round trip from a Mir slice
+
+Pass the result directly to the inverse. For one-off real transforms, keep the original length because seven and six samples both produce four bins.
+
+```d
+import dfft;
+import dfft_mir;
+import mir.ndslice.allocation : rcslice;
+import mir.rc.array : RCArray;
+import std.math : abs;
+
+void main() @safe @nogc
+{
+    auto x = rcslice!double(7);
+    foreach (i; 0 .. x.length) x[i] = i + 1;
+    auto bins = rcRfft(x);
+    static assert(is(typeof(bins) == RCArray!Sample));
+    assert(bins.length == 4);
+    auto back = rcIrfft(bins, x.length);
+    static assert(is(typeof(back) == RCArray!double));
+    assert(back.length == x.length);
+    foreach (i, v; back) assert(abs(v - x[i]) < 1e-12);
+}
+```
+
+#### Keep an owner or borrow its data
+
+| Expression | What you get | Lifetime |
+| --- | --- | --- |
+| `bins` | The RCArray | A copy shares ownership |
+| `bins.asSlice` | A Mir RC slice | Retains the allocation |
+| `bins.asSlice[1 .. $]` | A Mir RC slice excluding DC | Retains the entire allocation |
+| `bins[]` | A native D slice | Borrows the data while an owner is alive |
+
+All four forms share the same elements. **Never return `bins[]` if the last owner goes out of scope on return.** The compiler can accept this even in `@safe` code. Return `bins` or `bins.asSlice` to keep the data alive.
+
+If you previously relied on a Mir input producing a slice, change `rcRfft(x)[1 .. $]` to `rcRfft(x).asSlice[1 .. $]` for valid inputs. The following function checks the length first.
+
+```d
+import dfft;
+import dfft_mir;
+import std.math : abs;
+
+auto withoutDC(scope const(double)[] x) @safe @nogc
+{
+    auto bins = rcRfft(x);
+    auto view = bins.asSlice;
+    if (!view.length) return view;
+    return view[1 .. $]; // Keeps the allocation alive after bins goes out of scope.
+}
+
+void main() @safe @nogc
+{
+    double[4] x = [1, 0, 0, 0];
+    auto positive = withoutDC(x);
+    assert(positive.length == 2);
+    foreach (v; positive) assert(abs(v.re - 1) < 1e-12);
+}
+```
+
+#### Reuse a plan and borrow a native array
+
+Choose the plan's coefficient storage separately with `prepareFft`. Here the plan remembers the real signal length, and `back` owns the data during the loop over `back[]`.
 
 ```d
 import dfft;
@@ -105,6 +178,31 @@ void main() @safe @nogc
     auto back = plan.rcIrfft(bins);
     assert(back.length == x.length);
     foreach (i, v; back[]) assert(abs(v - x[i]) < 1e-12);
+}
+```
+
+#### Complex transforms with an RC slice of coefficients
+
+Even when the plan stores its coefficients in an RC slice, both results are RCArrays. Use `.asSlice` to pass the spectrum to code that expects a Mir vector.
+
+```d
+import dfft;
+import dfft_mir;
+import mir.ndslice.allocation : rcslice;
+import mir.rc.array : RCArray;
+import std.complex : Complex, abs;
+
+void main() @safe @nogc
+{
+    alias Z = Complex!float;
+    Z[3] x = [Z(1, 2), Z(0, -1), Z(3, 0)];
+    auto plan = prepareFft!rcslice(FftComplexPlan!float.requirements(x.length));
+    assert(plan.length == x.length);
+    auto bins = plan.rcFft(x);
+    static assert(is(typeof(bins) == RCArray!Z));
+    auto back = plan.rcIfft(bins.asSlice);
+    assert(back.length == x.length);
+    foreach (i, v; back) assert(abs(v - x[i]) < 1e-5);
 }
 ```
 

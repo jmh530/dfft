@@ -20,6 +20,7 @@ private void check(T, size_t n)() @safe
     static assert(is(typeof(bins) == const(Z[])));
     assert(realPlan.rfft(x) == bins);
     auto half = rcRfft(x);
+    static assert(is(typeof(half) == RCArray!Z));
     auto back = irfft(half, n);
     auto restored = realPlan.irfft(half);
     foreach (i; 0 .. n)
@@ -102,7 +103,7 @@ private void allocator() @system @nogc
     auto bins = makeRfft(a, x);
     scope(exit) a.dispose(bins);
     auto half = rcRfft(x);
-    assert(bins == half.lightScope.field);
+    assert(bins == half[]);
     auto more = plan.makeRfft(a, x);
     scope(exit) a.dispose(more);
     assert(more == bins);
