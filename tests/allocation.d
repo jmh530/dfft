@@ -41,6 +41,40 @@ private void check(T, size_t n)() @safe pure nothrow @nogc
     }
 }
 
+private void checkPrepared(T, size_t n)() @safe
+{
+    alias Z = Complex!T;
+    auto realPlan = FftRealPlan!T(n);
+    auto complexPlan = FftComplexPlan!T(n);
+    T[n] x;
+    x[] = 0;
+    x[n - 1] = 1;
+    const bins = realPlan.rfft(x);
+    static assert(is(typeof(bins) == const(Z[n / 2 + 1])));
+    static assert(is(typeof(realPlan.rfft(x[])) == Z[]));
+    static assert(is(typeof(realPlan.irfft(bins)) == T[]));
+    static assert(!__traits(compiles, realPlan.irfft!(n + 2)(bins)));
+    auto back = realPlan.irfft!n(bins);
+    static assert(is(typeof(back) == T[n]));
+    auto half = complexPlan.rfft(x);
+    auto other = complexPlan.irfft!n(half);
+    static assert(is(typeof(half) == Z[n / 2 + 1]));
+    static assert(is(typeof(other) == T[n]));
+    Z[n] data;
+    foreach (i, v; x) data[i] = Z(v, -v);
+    auto full = complexPlan.fft(data);
+    auto restored = complexPlan.ifft(full);
+    static assert(is(typeof(full) == Z[n]) && is(typeof(restored) == Z[n]));
+    static assert(is(typeof(complexPlan.fft(data[])) == Z[]));
+    static assert(is(typeof(complexPlan.ifft(full[])) == Z[]));
+    foreach (i, v; x)
+    {
+        assert(abs(v - back[i]) < 100 * T.epsilon);
+        assert(abs(v - other[i]) < 100 * T.epsilon);
+        assert(abs(data[i] - restored[i]) < 100 * T.epsilon);
+    }
+}
+
 private void checkDynamic() @safe
 {
     immutable double[8] signal = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -80,6 +114,15 @@ private void checkWorkspace(T, size_t n)() @system
     assert((after > middle) == (inverseBytes > 32 * 1024));
     foreach (i, x; back) assert(abs(x - signal[i]) < 100 * T.epsilon);
 
+    auto plan = prepareFft(spec);
+    const ready = GC.allocatedInCurrentThread;
+    auto prepared = plan.rfft(signal);
+    const transformed = GC.allocatedInCurrentThread;
+    auto restored = plan.irfft!n(prepared);
+    const finished = GC.allocatedInCurrentThread;
+    assert((transformed > ready) == (spec.forwardScratchLength * Z.sizeof > 32 * 1024));
+    assert((finished > transformed) == (spec.scratchLength * Z.sizeof > 32 * 1024));
+    foreach (i, x; restored) assert(abs(x - signal[i]) < 100 * T.epsilon);
 }
 
 private void checkComplexHeap() @system
@@ -249,6 +292,17 @@ private struct HeapTables(Z)
     }
 }
 
+private void checkInlineResults() @safe
+{
+    enum spec = FftRealPlan!double.requirements(8);
+    auto plan = prepareFft!(InlineTables!(Sample, spec.tableLength()))(spec);
+    immutable double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
+    auto bins = plan.rfft(x);
+    static assert(is(typeof(bins) == Sample[5]));
+    auto back = plan.irfft!8(bins);
+    foreach (i, v; back) assert(abs(v - x[i]) < 1e-12);
+}
+
 private void checkOwners() @system @nogc
 {
     enum spec = FftRealPlan!double.requirements(22);
@@ -286,6 +340,7 @@ private void checkOwners() @system @nogc
 void main()
 {
     checkOwners();
+    checkInlineResults();
     checkCleanup();
     checkFailures();
     checkAllocator(Mallocator.instance);
@@ -295,6 +350,8 @@ void main()
     {
         check!(float, n)();
         check!(double, n)();
+        checkPrepared!(float, n)();
+        checkPrepared!(double, n)();
     }
     checkDynamic();
     checkComplexHeap();

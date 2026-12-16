@@ -1325,6 +1325,21 @@ private size_t realWork(bool inverse, P)(ref const P plan) @safe pure nothrow @n
     else return plan.forwardScratchLength;
 }
 
+private enum localWorkspaceBytes = 32 * 1024;
+
+private R preparedResult(alias execute, R, T, size_t N, size_t count, P, I)(
+    ref const P plan, scope const(I)[] input) @safe
+{
+    enforce(plan.length == N, "FFT plan length does not match static length");
+    static if (count <= localWorkspaceBytes / Complex!T.sizeof)
+        Complex!T[count] work;
+    else
+        auto work = new Complex!T[count];
+    R result;
+    enforce(execute(plan, input, result[], work[]), "Invalid prepared FFT buffers");
+    return result;
+}
+
 private O[] allocateTransform(alias execute, T, I, O, A)(ref A allocator,
     scope const(I)[] input, size_t length, size_t count)
 {
@@ -1452,6 +1467,23 @@ Complex!T[] fft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe
 }
 
 /++ Params:
+        P = Prepared complex plan type.
+        T = float or double.
+        N = Positive transform length inferred from the input.
+        plan = Reusable plan for exactly N samples.
+        input = Preserved N complex samples.
+    Returns: Static array of N unscaled complex bins, DC first.
+        Scratch above 32 KiB uses the GC.
+    Throws: Exception if the plan length differs from N.
++/
+auto fft(T, P, size_t N)(ref const P plan, scope auto ref const(Complex!T)[N] input) @safe
+    if (complexCapable!(P, T) && N > 0)
+{
+    enum count = FftComplexPlan!T.requirements(N).scratchLength;
+    return preparedResult!(fftInto, Complex!T[N], T, N, count)(plan, input[]);
+}
+
+/++ Params:
         T = float or double.
         input = N complex samples, preserved. N must be positive.
     Returns: New GC array containing N unscaled bins, DC first.
@@ -1476,7 +1508,7 @@ auto fft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure nothr
 {
     enum count = fftWorkspaceLength!T(N);
     static assert(count != size_t.max, "Unsupported FFT length");
-    static if (count <= 32 * 1024 / Complex!T.sizeof)
+    static if (count <= localWorkspaceBytes / Complex!T.sizeof)
         Complex!T[count] work;
     else
         auto work = new Complex!T[count];
@@ -1619,6 +1651,23 @@ Complex!T[] ifft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe
 }
 
 /++ Params:
+        P = Prepared complex plan type.
+        T = float or double.
+        N = Positive transform length inferred from the input.
+        plan = Reusable plan for exactly N samples.
+        input = Preserved N complex bins.
+    Returns: Static array of N normalized samples.
+        Scratch above 32 KiB uses the GC.
+    Throws: Exception if the plan length differs from N.
++/
+auto ifft(T, P, size_t N)(ref const P plan, scope auto ref const(Complex!T)[N] input) @safe
+    if (complexCapable!(P, T) && N > 0)
+{
+    enum count = FftComplexPlan!T.requirements(N).scratchLength;
+    return preparedResult!(ifftInto, Complex!T[N], T, N, count)(plan, input[]);
+}
+
+/++ Params:
         T = float or double.
         input = N bins in natural order, preserved. N must be positive.
     Returns: New GC array containing N normalized complex samples.
@@ -1643,7 +1692,7 @@ auto ifft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure noth
 {
     enum count = fftWorkspaceLength!T(N);
     static assert(count != size_t.max, "Unsupported FFT length");
-    static if (count <= 32 * 1024 / Complex!T.sizeof)
+    static if (count <= localWorkspaceBytes / Complex!T.sizeof)
         Complex!T[count] work;
     else
         auto work = new Complex!T[count];
@@ -1830,6 +1879,26 @@ Complex!T[] rfft(P, T)(ref const P plan, scope const(T)[] input) @safe
 }
 
 /++ Params:
+        P = Prepared real or complex plan type.
+        T = float or double.
+        N = Positive transform length inferred from the input.
+        plan = Reusable plan for exactly N samples.
+        input = Preserved N real samples.
+    Returns: Static array of N / 2 + 1 unscaled complex bins, DC first.
+        Scratch above 32 KiB uses the GC.
+    Throws: Exception if the plan length differs from N.
++/
+auto rfft(P, T, size_t N)(ref const P plan, scope auto ref const(T)[N] input) @safe
+    if (realCapable!(P, T) && N > 0)
+{
+    static if (complexCapable!(P, T))
+        enum count = FftComplexPlan!T.requirements(N).realScratchLength;
+    else
+        enum count = FftRealPlan!T.requirements(N).forwardScratchLength;
+    return preparedResult!(rfftInto, Complex!T[N / 2 + 1], T, N, count)(plan, input[]);
+}
+
+/++ Params:
         T = float or double.
         input = N real samples, preserved. N must be positive.
     Returns: New GC array containing N / 2 + 1 unscaled bins.
@@ -1854,7 +1923,7 @@ auto rfft(T, size_t N)(scope auto ref const(T)[N] input) @safe pure nothrow
 {
     enum count = rfftWorkspaceLength!T(N);
     static assert(count != size_t.max, "Unsupported FFT length");
-    static if (count <= 32 * 1024 / Complex!T.sizeof)
+    static if (count <= localWorkspaceBytes / Complex!T.sizeof)
         Complex!T[count] work;
     else
         auto work = new Complex!T[count];
@@ -2026,6 +2095,27 @@ T[] irfft(P, T)(ref const P plan, scope const(Complex!T)[] input) @safe
 }
 
 /++ Params:
+        P = Prepared real or complex plan type.
+        T = float or double.
+        N = Original positive sample count supplied explicitly to resolve parity.
+        M = Inferred bin count, exactly N / 2 + 1.
+        plan = Reusable plan for exactly N samples.
+        input = Preserved half spectrum.
+    Returns: Static array of N normalized samples.
+        Scratch above 32 KiB uses the GC.
+    Throws: Exception if the plan length differs from N.
++/
+auto irfft(size_t N, P, T, size_t M)(ref const P plan, scope auto ref const(Complex!T)[M] input) @safe
+    if (realCapable!(P, T) && N > 0 && M == N / 2 + 1)
+{
+    static if (complexCapable!(P, T))
+        enum count = FftComplexPlan!T.requirements(N).realScratchLength;
+    else
+        enum count = FftRealPlan!T.requirements(N).scratchLength;
+    return preparedResult!(irfftInto, T[N], T, N, count)(plan, input[]);
+}
+
+/++ Params:
         T = float or double.
         input = N / 2 + 1 nonnegative bins, preserved.
         n = Original positive real sample count N.
@@ -2054,7 +2144,7 @@ auto irfft(size_t N, T, size_t M)(scope auto ref const(Complex!T)[M] input) @saf
 {
     enum count = irfftWorkspaceLength!T(N);
     static assert(count != size_t.max, "Unsupported FFT length");
-    static if (count <= 32 * 1024 / Complex!T.sizeof)
+    static if (count <= localWorkspaceBytes / Complex!T.sizeof)
         Complex!T[count] work;
     else
         auto work = new Complex!T[count];

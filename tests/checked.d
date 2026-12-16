@@ -1,5 +1,5 @@
 import dfft;
-import std.exception : enforce;
+import std.exception : collectException, enforce;
 import std.math : abs;
 import std.complex : abs;
 
@@ -61,6 +61,15 @@ void main() @safe
     enforce(!complexPlan.hasUnordered);
     enforce(!complexPlan.ifftUnordered(z));
     auto eight = FftComplexPlan!double(8);
+    enforce(collectException(eight.fft(z)) !is null);
+    enforce(collectException(eight.ifft(full)) !is null);
+    auto realEight = FftRealPlan!double(8);
+    enforce(collectException(realEight.rfft(x)) !is null);
+    Sample[5] five;
+    five[] = Sample(0, 0);
+    enforce(collectException(realEight.irfft!9(five)) !is null);
+    enforce(collectException(eight.irfft!9(five)) !is null);
+    enforce(realEight.irfft(five).length == 8);
     enforce(eight.hasUnordered);
     enforce(!eight.fftUnordered(z));
     enforce(eight.fftUnordered(overlapping));

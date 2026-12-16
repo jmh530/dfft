@@ -27,7 +27,8 @@ Run `dub build` and `dub test` from this directory. See the [complete example](e
 
 | Operation | One-off | Reuse initialized coefficients |
 | --- | --- | --- |
-| New GC result | `rfft(x[])` | `plan.rfft(x)` |
+| Fixed result for `double[8] x` | `rfft(x)` | `plan.rfft(x)` |
+| New GC result for a slice | `rfft(x[])` | `plan.rfft(x[])` |
 | Phobos allocator | `makeRfft(allocator, x)` | `plan.makeRfft(allocator, x)` |
 | Optional Mir reference counting | `rcRfft(x)` | `plan.rcRfft(x)` |
 | Existing destination | `rfftInto(x, bins)` | `plan.rfftInto(x, bins)` |
@@ -35,7 +36,11 @@ Run `dub build` and `dub test` from this directory. See the [complete example](e
 
 The same forms exist for `fft`, `ifft` and `irfft`. For an allocating real inverse, use `irfft(bins, n)` or `plan.irfft(bins)`. The plan knows the original length. For `irfftInto`, the output length specifies the sample count. Both eight and nine samples produce five nonnegative bins.
 
-With a fixed array such as `double[8] x`, one-off `rfft(x)` returns `Sample[5]` and `irfft!8(bins)` returns `double[8]`. One-off `fft` and `ifft` keep the static length. These calls use local storage for up to 32 KiB of temporary tables and scratch, then switch to the GC for larger workspaces. The limit excludes input and result arrays. Pass a slice for a dynamic result. Prepared allocating calls always return dynamic arrays because the plan length is a runtime value.
+With `double[8] x`, both `rfft(x)` and `plan.rfft(x)` return `Sample[5]`. A dynamic array or a slice of a fixed array produces `Sample[]`. If `x` is already dynamic, just pass `x`. The complex transforms `fft` and `ifft` follow the same rule and keep the input length.
+
+For five fixed bins, `irfft!8(bins)` and `plan.irfft!8(bins)` return `double[8]`. Omit the template argument on a plan to get a dynamic result, even with fixed bins. The plan checks the requested length at runtime and throws on a mismatch, including when two lengths have the same bin count.
+
+Fixed results use local storage for up to 32 KiB of temporary workspace and the GC above that limit. One-off calls count tables and scratch together. Prepared calls count only scratch. The limit excludes input and result arrays. Use explicit-workspace `Into` calls for guaranteed `@nogc` execution.
 
 The [fixed array and Mallocator example](examples/results.d) shows both round trips. `makeFft`, `makeIfft`, `makeRfft` and `makeIrfft` request the result first, then one temporary buffer if needed. With a plan only scratch is temporary. Each call releases temporary storage before returning. Dispose the result with the same allocator. Invalid dimensions or short allocations return null, and allocator exceptions propagate.
 
