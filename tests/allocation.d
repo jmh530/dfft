@@ -8,6 +8,13 @@ import std.complex : Complex, abs;
 import std.math : abs;
 import core.memory : GC;
 
+private R success(R)(FftResult!R result, size_t expected) @safe pure nothrow @nogc
+{
+    assert(result.status == FftStatus.success);
+    assert(result.value.length == expected);
+    return result.value;
+}
+
 private void check(T, size_t n)() @safe pure nothrow @nogc
 {
     alias Z = Complex!T;
@@ -30,6 +37,10 @@ private void check(T, size_t n)() @safe pure nothrow @nogc
     assert(abs(full[0] - Z(1, -1)) < 100 * T.epsilon);
     const spectrum = bins;
     const entire = full;
+    assert(success(tryRfft(signal), n / 2 + 1) == bins);
+    assert(success(tryFft(data), data.length) == full);
+    assert(tryIrfft!n(spectrum).status == FftStatus.success);
+    assert(tryIfft(entire).status == FftStatus.success);
     auto realBack = irfft!n(spectrum);
     auto complexBack = ifft(entire);
     static assert(is(typeof(realBack) == T[n]));
@@ -55,6 +66,16 @@ private void checkPrepared(T, size_t n)() @safe
     static assert(is(typeof(realPlan.irfft(bins)) == T[]));
     static assert(!__traits(compiles, realPlan.irfft!(n + 2)(bins)));
     auto back = realPlan.irfft!n(bins);
+    static void checkFixed(ref const FftRealPlan!T p, ref T[n] input) @safe pure nothrow @nogc
+    {
+        auto forward = p.tryRfft(input);
+        static assert(is(typeof(forward.value) == Z[n / 2 + 1]));
+        assert(forward.status == FftStatus.success);
+        auto inverse = p.tryIrfft!n(forward.value);
+        static assert(is(typeof(inverse.value) == T[n]));
+        assert(inverse.status == FftStatus.success);
+    }
+    checkFixed(realPlan, x);
     static assert(is(typeof(back) == T[n]));
     auto half = complexPlan.rfft(x);
     auto other = complexPlan.irfft!n(half);
@@ -138,21 +159,19 @@ private void checkComplexHeap() @system
     foreach (i, z; back) assert(abs(z - signal[i]) < 1e-12);
 }
 
-private void checkAllocator(A)(ref A allocator) @system @nogc
+private void checkAllocator(A)(ref A allocator) @system nothrow @nogc
 {
     double[22] x;
     x[] = 0;
     x[1] = 1;
-    auto bins = makeRfft(allocator, x);
-    assert(bins.length == 12);
+    auto bins = success(tryMakeRfft(allocator, x), x.length / 2 + 1);
     scope(exit) allocator.dispose(bins);
-    auto back = makeIrfft(allocator, bins, x.length);
-    assert(back.length == x.length);
+    auto back = success(tryMakeIrfft(allocator, bins, x.length), x.length);
     scope(exit) allocator.dispose(back);
     foreach (i, v; back) assert(abs(v - x[i]) < 1e-12);
 }
 
-private void checkFailures() @system @nogc
+private void checkFailures() @system nothrow @nogc
 {
     static assert(rfftWorkspaceLength!double(0) == size_t.max);
     static assert(irfftWorkspaceLength!float(size_t.max) == size_t.max);
@@ -163,18 +182,19 @@ private void checkFailures() @system @nogc
     bins[] = Sample(1, 0);
     // Enough for either result, but never enough for the workspace.
     InSituRegion!(bins.sizeof, Sample.alignof) small;
-    assert(makeRfft(small, x) is null);
-    assert(makeIrfft(small, bins, x.length) is null);
-    assert(makeIrfft(small, bins, 7) is null);
+    auto failed = tryMakeRfft(small, x);
+    assert(failed.status == FftStatus.insufficientWorkspace && failed.value is null);
+    assert(tryMakeIrfft(small, bins, x.length).status == FftStatus.insufficientWorkspace);
+    assert(tryMakeIrfft(small, bins, 7).status == FftStatus.lengthMismatch);
     auto reclaimed = small.allocate(bins.sizeof);
     assert(reclaimed.length == bins.sizeof);
-    assert(makeRfft(small, x) is null);
+    assert(tryMakeRfft(small, x).status == FftStatus.insufficientStorage);
     small.deallocate(reclaimed);
 
     // Exactly one result fits and a singleton has no workspace.
     InSituRegion!(Sample.sizeof, Sample.alignof) single;
-    auto dc = makeRfft(single, x[0 .. 1]);
-    assert(dc.length == 1 && dc[0] == Sample(1, 0));
+    auto dc = success(tryMakeRfft(single, x[0 .. 1]), 1);
+    assert(dc[0] == Sample(1, 0));
     single.dispose(dc);
 }
 
@@ -219,7 +239,13 @@ private void checkCleanup()
     data[] = Complex!float(1, 0);
     auto full = plan.makeFft(allocator, data);
     assert(allocator.requests == 5 && allocator.releases == 4);
-    assert(plan.makeIfft(allocator, full[1 .. $]) is null);
+    assert(plan.tryMakeIfft(allocator, full[1 .. $]).status == FftStatus.lengthMismatch);
+    try
+    {
+        plan.makeIfft(allocator, full[1 .. $]);
+        assert(0);
+    }
+    catch (FftException e) { assert(e.status == FftStatus.lengthMismatch); }
     assert(allocator.requests == 5);
     auto restored = makeIfft(allocator, full);
     assert(restored == data[]);
@@ -231,7 +257,26 @@ private void checkCleanup()
     assert(allocator.requests == allocator.releases);
     assert(!prepareFft(FftRealSpec!float.init).length);
 
+    InSituRegion!16 tiny;
+    try
+    {
+        makeRfft(tiny, x);
+        assert(0);
+    }
+    catch (FftException e) { assert(e.status == FftStatus.insufficientStorage); }
+
     TrackingAllocator failing;
+    failing.failWorkspace = true;
+    try
+    {
+        cast(void) tryMakeRfft(failing, x);
+        assert(0);
+    }
+    catch (Exception e)
+    {
+        assert(e.msg == "workspace" && failing.releases == 1);
+    }
+    failing = TrackingAllocator.init;
     failing.failWorkspace = true;
     try
     {
@@ -354,9 +399,9 @@ private void checkOwners() @system @nogc
     destroy(original);
     double[22] x;
     x[] = 1;
-    auto bins = plan.makeRfft(Mallocator.instance, x);
+    auto bins = success(plan.tryMakeRfft(Mallocator.instance, x), x.length / 2 + 1);
     scope(exit) Mallocator.instance.dispose(bins);
-    auto back = plan.makeIrfft(Mallocator.instance, bins);
+    auto back = success(plan.tryMakeIrfft(Mallocator.instance, bins), x.length);
     scope(exit) Mallocator.instance.dispose(back);
     foreach (v; back) assert(abs(v - 1) < 1e-12);
     auto shortPlan = prepareFft!(InlineTables!(Sample, 1))(spec);
@@ -375,9 +420,9 @@ private void checkOwners() @system @nogc
         assert(moved.fftUnordered(data));
         assert(data[0] == Sample(8, 0));
         assert(moved.ifftUnordered(data));
-        auto spectrum = moved.makeFft(Mallocator.instance, data);
+        auto spectrum = success(moved.tryMakeFft(Mallocator.instance, data), data.length);
         scope(exit) Mallocator.instance.dispose(spectrum);
-        auto restored = moved.makeIfft(Mallocator.instance, spectrum);
+        auto restored = success(moved.tryMakeIfft(Mallocator.instance, spectrum), data.length);
         scope(exit) Mallocator.instance.dispose(restored);
         assert(restored == data[]);
         Sample[5] half;

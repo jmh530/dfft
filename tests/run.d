@@ -36,6 +36,9 @@ int main(string[] args)
         if (run(flags ~ ["-unittest", "-run", "tests/main.d"])) return 1;
         if (run(flags ~ ["-run", "tests/allocation.d"])) return 1;
         if (run(flags ~ ["-O", "-release", "-run", "tests/checked.d"])) return 1;
+        auto stackFlags = flags ~ ["-O", "-release"];
+        version (Windows) stackFlags ~= "-L/STACK:1048576";
+        if (run(stackFlags ~ ["-run", "tests/fixed_stack.d"])) return 1;
         if (run(flags ~ ["-O", "-run", "tests/sweep.d"])) return 1;
         foreach (file; examples)
             if (run(flags ~ ["-run", file])) return 1;

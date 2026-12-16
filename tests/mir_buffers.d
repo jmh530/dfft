@@ -8,6 +8,13 @@ import mir.rc.array : RCArray;
 import std.complex : Complex, abs;
 import std.math : abs;
 
+private R success(R)(FftResult!R result, size_t expected) @safe pure nothrow @nogc
+{
+    assert(result.status == FftStatus.success);
+    assert(result.value.length == expected);
+    return result.value;
+}
+
 private void check(T, size_t n)() @safe
 {
     alias Z = Complex!T;
@@ -19,10 +26,23 @@ private void check(T, size_t n)() @safe
     const bins = rfft(x);
     static assert(is(typeof(bins) == const(Z[])));
     assert(realPlan.rfft(x) == bins);
+    try
+    {
+        realPlan.rcRfft(x[1 .. $]);
+        assert(0);
+    }
+    catch (FftException e) { assert(e.status == FftStatus.lengthMismatch); }
     auto half = rcRfft(x);
     static assert(is(typeof(half) == RCArray!Z));
     auto back = irfft(half, n);
     auto restored = realPlan.irfft(half);
+    auto attempted = tryRfft(x);
+    static assert(is(typeof(attempted.value) == Z[]));
+    assert(attempted.status == FftStatus.success && attempted.value == bins);
+    assert(success(realPlan.tryRfft(x), x.length / 2 + 1) == bins);
+    assert(success(tryIrfft(half, n), x.length) == back);
+    assert(success(realPlan.tryIrfft(half), x.length) == restored);
+    assert(tryIrfft(half, n + 2).status == FftStatus.lengthMismatch);
     foreach (i; 0 .. n)
     {
         assert(abs(x[i] - back[i]) < 100 * T.epsilon);
@@ -37,6 +57,10 @@ private void check(T, size_t n)() @safe
     assert(full == plan.fft(data));
     const spectrum = rcFft(data);
     auto samples = ifft(spectrum);
+    assert(success(tryFft(data), data.length) == full);
+    assert(success(plan.tryFft(data), data.length) == full);
+    assert(success(tryIfft(spectrum), data.length) == samples);
+    assert(success(plan.tryIfft(spectrum), data.length) == samples);
     assert(samples == plan.ifft(spectrum));
     foreach (i; 0 .. n) assert(abs(samples[i] - data[i]) < 100 * T.epsilon);
     assert(realPlan.tryRfftInto(x, half) == FftStatus.success);
@@ -102,7 +126,7 @@ private void buffers() @safe @nogc
     foreach (v; data[]) assert(abs(v - Sample(1, 0)) < 1e-12);
 }
 
-private void allocator() @system @nogc
+private void allocator() @system nothrow @nogc
 {
     import std.experimental.allocator : dispose;
     import std.experimental.allocator.mallocator : Mallocator;
@@ -111,36 +135,37 @@ private void allocator() @system @nogc
     auto plan = prepareFft!RCArray(FftComplexPlan!double.requirements(8));
     auto x = rcslice!double(8);
     x.lightScope.field[] = 1;
-    auto bins = makeRfft(a, x);
+    auto bins = success(tryMakeRfft(a, x), x.length / 2 + 1);
     scope(exit) a.dispose(bins);
-    auto half = rcRfft(x);
+    auto half = success(tryRcRfft(x), x.length / 2 + 1);
     assert(bins == half[]);
-    auto more = plan.makeRfft(a, x);
+    auto more = success(plan.tryMakeRfft(a, x), x.length / 2 + 1);
     scope(exit) a.dispose(more);
     assert(more == bins);
-    auto oneOff = makeIrfft(a, half, x.length);
+    auto oneOff = success(tryMakeIrfft(a, half, x.length), x.length);
     scope(exit) a.dispose(oneOff);
     assert(oneOff == x.lightScope.field);
-    auto back = plan.makeIrfft(a, half);
+    auto back = success(plan.tryMakeIrfft(a, half), x.length);
     scope(exit) a.dispose(back);
     assert(back == x.lightScope.field);
     auto data = RCArray!Sample(8);
     foreach (ref v; data[]) v = Sample(1, 0);
     assert(plan.tryFftInto(data, data, null) == FftStatus.success);
     assert(plan.tryIfftInto(data, data, null) == FftStatus.success);
-    auto full = plan.makeFft(a, data);
+    auto full = success(plan.tryMakeFft(a, data), data.length);
     scope(exit) a.dispose(full);
-    auto restored = makeIfft(a, rcFft(data));
+    auto rcSpectrum = success(tryRcFft(data), data.length);
+    auto restored = success(tryMakeIfft(a, rcSpectrum), data.length);
     scope(exit) a.dispose(restored);
     assert(restored == data[]);
-    auto spectrum = makeFft(a, data);
+    auto spectrum = success(tryMakeFft(a, data), data.length);
     scope(exit) a.dispose(spectrum);
     assert(full == spectrum);
-    auto other = plan.makeIfft(a, rcFft(data));
+    auto other = success(plan.tryMakeIfft(a, rcSpectrum), data.length);
     scope(exit) a.dispose(other);
     assert(other == data[]);
     InSituRegion!(5 * Sample.sizeof, Sample.alignof) region;
-    assert(makeRfft(region, x) is null);
+    assert(tryMakeRfft(region, x).status == FftStatus.insufficientWorkspace);
     auto reclaimed = region.allocate(5 * Sample.sizeof);
     assert(reclaimed.length == 5 * Sample.sizeof);
     region.deallocate(reclaimed);
@@ -164,6 +189,9 @@ private void checkNogcThrows(ref const FftRealPlan!double plan) @safe @nogc noth
         if (!spec.initialize(tables)) assert(0);
         spec.rfftInto(tables, input, output, null);
         plan.rfftInto(input, mir, null);
+        auto bins = plan.rcRfft(input);
+        auto back = plan.rcIrfft(bins);
+        assert(back[] == input[]);
         assert(mir[0].re == 8 && output[0] == mir[0]);
         plan.rfftInto(input, output[1 .. $], null);
         assert(0);
@@ -175,12 +203,32 @@ private void checkNogcThrows(ref const FftRealPlan!double plan) @safe @nogc noth
     }
 }
 
+static if (__traits(compiles, () @nogc { throw new Exception("test"); }))
+private void checkAllocatorThrows() @system nothrow @nogc
+{
+    import std.experimental.allocator.building_blocks.region : InSituRegion;
+    InSituRegion!(5 * Sample.sizeof, Sample.alignof) region;
+    auto x = rcslice!double(8);
+    try
+    {
+        makeRfft(region, x);
+        assert(0);
+    }
+    catch (Exception e)
+    {
+        auto failure = cast(FftException) e;
+        assert(failure && failure.status == FftStatus.insufficientWorkspace);
+    }
+    assert(region.allocate(5 * Sample.sizeof).length == 5 * Sample.sizeof);
+}
+
 void main()
 {
     static if (is(typeof(checkNogcThrows)))
     {
         auto plan = FftRealPlan!double(8);
         checkNogcThrows(plan);
+        checkAllocatorThrows();
     }
     check!(float, 8)();
     check!(double, 7)();

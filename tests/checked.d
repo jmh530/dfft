@@ -4,16 +4,9 @@ import std.math : abs;
 import std.complex : abs;
 
 // DIP1008 caught exceptions are scoped. Inspect them inside the catch.
-private bool throwsException(T)(scope lazy T expression) @safe
+private FftStatus failureOf(T)(scope lazy T expression) @safe
 {
     try { cast(void) expression; }
-    catch (Exception e) { return true; }
-    return false;
-}
-
-private FftStatus failureOf(scope lazy void expression) @safe
-{
-    try { expression; }
     catch (FftException e) { return e.status; }
     return FftStatus.success;
 }
@@ -81,22 +74,64 @@ void main() @safe
     enforce(!complexPlan.hasUnordered);
     enforce(!complexPlan.ifftUnordered(z));
     auto eight = FftComplexPlan!double(8);
-    enforce(throwsException(eight.fft(z)));
-    enforce(throwsException(eight.ifft(full)));
+    enforce(failureOf(eight.fft(z)) == FftStatus.lengthMismatch);
+    enforce(failureOf(eight.ifft(full)) == FftStatus.lengthMismatch);
     auto realEight = FftRealPlan!double(8);
-    enforce(throwsException(realEight.rfft(x)));
+    enforce(failureOf(realEight.rfft(x)) == FftStatus.lengthMismatch);
     Sample[5] five;
     five[] = Sample(0, 0);
-    enforce(throwsException(realEight.irfft!9(five)));
-    enforce(throwsException(eight.irfft!9(five)));
+    enforce(failureOf(realEight.irfft!9(five)) == FftStatus.lengthMismatch);
+    enforce(failureOf(eight.irfft!9(five)) == FftStatus.lengthMismatch);
     enforce(realEight.irfft(five).length == 8);
     enforce(eight.hasUnordered);
     enforce(!eight.fftUnordered(z));
     enforce(eight.fftUnordered(overlapping));
     enforce(eight.ifftUnordered(overlapping));
     foreach (v; overlapping) enforce(v == Sample(1, 0));
+    checkResults();
     checkSpecifications();
     checkThrowing();
+}
+
+private void checkResults() @safe
+{
+    double[] empty;
+    auto invalid = FftRealPlan!double.init;
+    auto p = FftRealPlan!double(8);
+    auto cp = FftComplexPlan!double(8);
+    double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
+    Sample[8] data;
+    data[] = Sample(1, 0);
+    auto fixed = p.tryRfft(x);
+    static assert(is(typeof(fixed.value) == Sample[5]));
+    enforce(fixed.status == FftStatus.success && fixed.value == rfft(x));
+    auto dynamic = tryRfft(x[]);
+    static assert(is(typeof(dynamic.value) == Sample[]));
+    enforce(dynamic.status == FftStatus.success && dynamic.value == fixed.value[]);
+    auto complexBins = cp.tryRfft(x[]);
+    enforce(complexBins.status == FftStatus.success);
+    foreach (i, v; dynamic.value) enforce(abs(complexBins.value[i] - v) < 1e-12);
+    enforce(p.tryIrfft!8(fixed.value).orThrow() == irfft!8(fixed.value));
+    enforce(tryIrfft(dynamic.value, 8).orThrow() == p.irfft(dynamic.value));
+    enforce(cp.tryFft(data).orThrow() == tryFft(data).orThrow());
+    enforce(cp.tryIfft(data).orThrow() == tryIfft(data).orThrow());
+    enforce(tryFft(data[]).orThrow() == cp.fft(data[]));
+    enforce(tryIfft(data[]).orThrow() == cp.ifft(data[]));
+
+    auto bad = tryRfft(empty);
+    enforce(bad.status == FftStatus.unsupportedLength && bad.value is null);
+    enforce(failureOf(rfft(empty)) == bad.status);
+    enforce(tryFft(data[0 .. 0]).status == FftStatus.unsupportedLength);
+    enforce(tryIfft(data[0 .. 0]).status == FftStatus.unsupportedLength);
+    enforce(tryIrfft(dynamic.value, size_t.max).status == FftStatus.unsupportedLength);
+    enforce(tryIrfft(dynamic.value, 6).status == FftStatus.lengthMismatch);
+    enforce(failureOf(irfft(dynamic.value, 6)) == FftStatus.lengthMismatch);
+    enforce(invalid.tryRfft(x).status == FftStatus.invalidPlan);
+    enforce(failureOf(invalid.rfft(x[])) == FftStatus.invalidPlan);
+    enforce(p.tryIrfft!9(fixed.value).status == FftStatus.lengthMismatch);
+    enforce(p.tryRfft(x[1 .. $]).status == FftStatus.lengthMismatch);
+    enforce(cp.tryIfft(data[1 .. $]).status == FftStatus.lengthMismatch);
+    enforce(cp.tryFft(data[1 .. $]).status == FftStatus.lengthMismatch);
 }
 
 // Compare the throwing and status APIs with contracts disabled.

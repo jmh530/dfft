@@ -32,35 +32,43 @@ private auto vector(A)(return scope ref A input)
 }
 
 private auto transform(alias execute, O, T, I)(scope const(I)[] input,
-    size_t length, size_t count) @safe @nogc
+    size_t expected, size_t length, size_t count) @safe nothrow @nogc
 {
     import mir.rc.array : RCArray;
 
-    RCArray!O output;
-    if (length && count != size_t.max)
-    {
-        output = RCArray!O(length);
-        auto work = RCArray!(Complex!T)(count);
-        if (execute(input, output[], work[]) != FftStatus.success)
-            output = typeof(output).init;
-    }
-    return output;
+    alias Result = FftResult!(RCArray!O);
+    if (count == size_t.max) return Result(FftStatus.unsupportedLength);
+    if (!length) return Result(FftStatus.invalidPlan);
+    if (input.length != expected) return Result(FftStatus.lengthMismatch);
+    auto output = RCArray!O(length);
+    auto work = RCArray!(Complex!T)(count);
+    const status = execute(input, output[], work[]);
+    if (status != FftStatus.success) return Result(status);
+    return Result(status, output);
 }
 
 /++ Params:
         A = Native array, RCArray or contiguous Mir vector of Complex!T, T float or double.
         input = Preserved N samples.
     Returns: `RCArray!(Complex!T)` containing N unscaled bins.
-        Invalid lengths give an empty owner. Temporary storage is reference counted.
-    Throws: Propagates Mir allocation errors.
+        tryRcFft returns an FftResult with that owner or a failure status
+        and an empty owner. Temporary storage is reference counted.
+    Throws: rcFft throws FftException for invalid lengths or plans.
+        Both variants propagate Mir allocation errors.
 +/
-auto rcFft(A)(scope auto ref A input) @safe @nogc
+auto rcFft(A)(scope auto ref A input) @safe
+{
+    return tryRcFft(input).orThrow();
+}
+
+/// ditto
+auto tryRcFft(A)(scope auto ref A input) @safe nothrow @nogc
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = fftWorkspaceLength!T(x.length);
     return transform!(dfft.tryFftInto, Complex!T, T)(x,
-        x.length, count);
+        x.length, x.length, count);
 }
 
 /++ Params:
@@ -69,38 +77,55 @@ auto rcFft(A)(scope auto ref A input) @safe @nogc
         plan = Reusable plan for N samples.
         input = Preserved N samples.
     Returns: `RCArray!(Complex!T)` containing N unscaled bins.
-        Invalid lengths give an empty owner. Temporary storage is reference counted.
-    Throws: Propagates Mir allocation errors.
+        tryRcFft returns an FftResult with that owner or a failure status
+        and an empty owner. Temporary storage is reference counted.
+    Throws: rcFft throws FftException for invalid lengths or plans.
+        Both variants propagate Mir allocation errors.
 +/
-auto rcFft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
+auto rcFft(P, A)(ref const P plan, scope auto ref A input) @safe
+    if (__traits(hasMember, P, "scratchLength"))
+{
+    return tryRcFft(plan, input).orThrow();
+}
+
+/// ditto
+auto tryRcFft(P, A)(ref const P plan, scope auto ref A input) @safe nothrow @nogc
     if (__traits(hasMember, P, "scratchLength"))
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     FftStatus execute(scope const(Complex!T)[] a, scope Complex!T[] b, scope Complex!T[] w)
-        @safe @nogc
+        @safe nothrow @nogc
     {
         return dfft.tryFftInto(plan, a, b, w);
     }
     const count = plan.scratchLength;
     return transform!(execute, Complex!T, T)(x,
-        x.length == plan.length ? plan.length : 0, count);
+        plan.length, plan.length, count);
 }
 
 /++ Params:
         A = Native array, RCArray or contiguous Mir vector of Complex!T, T float or double.
         input = Preserved N bins.
     Returns: `RCArray!(Complex!T)` containing N normalized samples.
-        Invalid lengths give an empty owner. Temporary storage is reference counted.
-    Throws: Propagates Mir allocation errors.
+        tryRcIfft returns an FftResult with that owner or a failure status
+        and an empty owner. Temporary storage is reference counted.
+    Throws: rcIfft throws FftException for invalid lengths or plans.
+        Both variants propagate Mir allocation errors.
 +/
-auto rcIfft(A)(scope auto ref A input) @safe @nogc
+auto rcIfft(A)(scope auto ref A input) @safe
+{
+    return tryRcIfft(input).orThrow();
+}
+
+/// ditto
+auto tryRcIfft(A)(scope auto ref A input) @safe nothrow @nogc
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = fftWorkspaceLength!T(x.length);
     return transform!(dfft.tryIfftInto, Complex!T, T)(x,
-        x.length, count);
+        x.length, x.length, count);
 }
 
 /++ Params:
@@ -109,38 +134,66 @@ auto rcIfft(A)(scope auto ref A input) @safe @nogc
         plan = Reusable plan for N samples.
         input = Preserved N bins.
     Returns: `RCArray!(Complex!T)` containing N normalized samples.
-        Invalid lengths give an empty owner. Temporary storage is reference counted.
-    Throws: Propagates Mir allocation errors.
+        tryRcIfft returns an FftResult with that owner or a failure status
+        and an empty owner. Temporary storage is reference counted.
+    Throws: rcIfft throws FftException for invalid lengths or plans.
+        Both variants propagate Mir allocation errors.
 +/
-auto rcIfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
+auto rcIfft(P, A)(ref const P plan, scope auto ref A input) @safe
+    if (__traits(hasMember, P, "scratchLength"))
+{
+    return tryRcIfft(plan, input).orThrow();
+}
+
+/// ditto
+auto tryRcIfft(P, A)(ref const P plan, scope auto ref A input) @safe nothrow @nogc
     if (__traits(hasMember, P, "scratchLength"))
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     FftStatus execute(scope const(Complex!T)[] a, scope Complex!T[] b, scope Complex!T[] w)
-        @safe @nogc
+        @safe nothrow @nogc
     {
         return dfft.tryIfftInto(plan, a, b, w);
     }
     const count = plan.scratchLength;
     return transform!(execute, Complex!T, T)(x,
-        x.length == plan.length ? plan.length : 0, count);
+        plan.length, plan.length, count);
 }
 
 /++ Params:
         A = Native array, RCArray or contiguous Mir vector of T, T float or double.
         input = Preserved N samples.
     Returns: `RCArray!(Complex!T)` containing N / 2 + 1 unscaled bins.
-        Invalid lengths give an empty owner. Temporary storage is reference counted.
-    Throws: Propagates Mir allocation errors.
+        tryRcRfft returns an FftResult with that owner or a failure status
+        and an empty owner. Temporary storage is reference counted.
+    Throws: rcRfft throws FftException for invalid lengths or plans.
+        Both variants propagate Mir allocation errors.
 +/
-auto rcRfft(A)(scope auto ref A input) @safe @nogc
+auto rcRfft(A)(scope auto ref A input) @safe
+{
+    return tryRcRfft(input).orThrow();
+}
+
+/// ditto
+auto tryRcRfft(A)(scope auto ref A input) @safe nothrow @nogc
 {
     scope x = vector(input);
     alias T = Unqual!(typeof(x[0]));
     const count = rfftWorkspaceLength!T(x.length);
     return transform!(dfft.tryRfftInto, Complex!T, T)(x,
-        x.length / 2 + 1, count);
+        x.length, x.length / 2 + 1, count);
+}
+
+///
+@safe nothrow @nogc unittest
+{
+    double[4] x = [1, 2, 3, 4];
+    auto bins = tryRcRfft(x);
+    assert(bins.status == FftStatus.success);
+    assert(bins.value.length == 3 && bins.value[0] == Sample(10, 0));
+    auto back = tryRcIrfft(bins.value, x.length);
+    assert(back.status == FftStatus.success && back.value[] == x[]);
 }
 
 /++ Params:
@@ -149,23 +202,32 @@ auto rcRfft(A)(scope auto ref A input) @safe @nogc
         plan = Reusable plan for N samples.
         input = Preserved N samples.
     Returns: `RCArray!(Complex!T)` containing N / 2 + 1 unscaled bins.
-        Invalid lengths give an empty owner. Temporary storage is reference counted.
-    Throws: Propagates Mir allocation errors.
+        tryRcRfft returns an FftResult with that owner or a failure status
+        and an empty owner. Temporary storage is reference counted.
+    Throws: rcRfft throws FftException for invalid lengths or plans.
+        Both variants propagate Mir allocation errors.
 +/
-auto rcRfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
+auto rcRfft(P, A)(ref const P plan, scope auto ref A input) @safe
+    if (__traits(hasMember, P, "scratchLength"))
+{
+    return tryRcRfft(plan, input).orThrow();
+}
+
+/// ditto
+auto tryRcRfft(P, A)(ref const P plan, scope auto ref A input) @safe nothrow @nogc
     if (__traits(hasMember, P, "scratchLength"))
 {
     scope x = vector(input);
     alias T = Unqual!(typeof(x[0]));
     FftStatus execute(scope const(T)[] a, scope Complex!T[] b, scope Complex!T[] w)
-        @safe @nogc
+        @safe nothrow @nogc
     {
         return dfft.tryRfftInto(plan, a, b, w);
     }
     static if (__traits(hasMember, P, "realScratchLength")) const count = plan.realScratchLength;
     else const count = plan.forwardScratchLength;
     return transform!(execute, Complex!T, T)(x,
-        x.length == plan.length ? plan.length / 2 + 1 : 0, count);
+        plan.length, plan.length ? plan.length / 2 + 1 : 0, count);
 }
 
 /++ Params:
@@ -173,16 +235,24 @@ auto rcRfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
         input = Preserved N / 2 + 1 bins.
         n = Original positive sample count N.
     Returns: `RCArray!T` containing N normalized samples.
-        Invalid lengths give an empty owner. Temporary storage is reference counted.
-    Throws: Propagates Mir allocation errors.
+        tryRcIrfft returns an FftResult with that owner or a failure status
+        and an empty owner. Temporary storage is reference counted.
+    Throws: rcIrfft throws FftException for invalid lengths or plans.
+        Both variants propagate Mir allocation errors.
 +/
-auto rcIrfft(A)(scope auto ref A input, size_t n) @safe @nogc
+auto rcIrfft(A)(scope auto ref A input, size_t n) @safe
+{
+    return tryRcIrfft(input, n).orThrow();
+}
+
+/// ditto
+auto tryRcIrfft(A)(scope auto ref A input, size_t n) @safe nothrow @nogc
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = irfftWorkspaceLength!T(n);
     return transform!(dfft.tryIrfftInto, T, T)(x,
-        x.length == n / 2 + 1 ? n : 0, count);
+        n / 2 + 1, n, count);
 }
 
 /++ Params:
@@ -191,23 +261,32 @@ auto rcIrfft(A)(scope auto ref A input, size_t n) @safe @nogc
         plan = Reusable plan for N samples.
         input = Preserved N / 2 + 1 bins.
     Returns: `RCArray!T` containing N normalized samples.
-        Invalid lengths give an empty owner. Temporary storage is reference counted.
-    Throws: Propagates Mir allocation errors.
+        tryRcIrfft returns an FftResult with that owner or a failure status
+        and an empty owner. Temporary storage is reference counted.
+    Throws: rcIrfft throws FftException for invalid lengths or plans.
+        Both variants propagate Mir allocation errors.
 +/
-auto rcIrfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
+auto rcIrfft(P, A)(ref const P plan, scope auto ref A input) @safe
+    if (__traits(hasMember, P, "scratchLength"))
+{
+    return tryRcIrfft(plan, input).orThrow();
+}
+
+/// ditto
+auto tryRcIrfft(P, A)(ref const P plan, scope auto ref A input) @safe nothrow @nogc
     if (__traits(hasMember, P, "scratchLength"))
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     FftStatus execute(scope const(Complex!T)[] a, scope T[] b, scope Complex!T[] w)
-        @safe @nogc
+        @safe nothrow @nogc
     {
         return dfft.tryIrfftInto(plan, a, b, w);
     }
     static if (__traits(hasMember, P, "realScratchLength")) const count = plan.realScratchLength;
     else const count = plan.scratchLength;
     return transform!(execute, T, T)(x,
-        x.length == plan.length / 2 + 1 ? plan.length : 0, count);
+        plan.length / 2 + 1, plan.length, count);
 }
 
 // Slice.field is available only for contiguous views. Check rank and
@@ -226,7 +305,8 @@ private template isVector(A)
 
 private enum buffer(A) = isArray!A || isVector!A;
 
-private template Operations(alias operation, alias allocate, alias execute, alias attempt,
+private template Operations(alias operation, alias tryOperation, alias allocate, alias tryAllocate,
+    alias execute, alias attempt,
     bool inverseReal = false)
 {
     static if (inverseReal)
@@ -236,12 +316,20 @@ private template Operations(alias operation, alias allocate, alias execute, alia
                 input = Preserved half spectrum of n / 2 + 1 bins.
                 n = Original positive real sample count.
             Returns: GC array of n normalized samples.
-            Throws: Exception for unsupported or inconsistent lengths.
+                The try variant returns FftResult with this array or a failure status and null.
+            Throws: The ordinary transform throws FftException for unsupported or inconsistent lengths.
         +/
         auto result(A)(scope auto ref A input, size_t n)
             if (isVector!A)
         {
             return operation(vector(input), n);
+        }
+
+        /// ditto
+        auto tryResult(A)(scope auto ref A input, size_t n)
+            if (isVector!A)
+        {
+            return tryOperation(vector(input), n);
         }
 
         /++ Params:
@@ -250,14 +338,23 @@ private template Operations(alias operation, alias allocate, alias execute, alia
                 allocator = Supplies the result and temporary storage.
                 input = Preserved half spectrum of n / 2 + 1 bins.
                 n = Original positive real sample count.
-            Returns: Native array of n normalized samples to dispose with allocator,
-                or null for invalid lengths or short allocations.
-            Throws: Propagates allocator exceptions.
+            Returns: Native array of n normalized samples.
+                The try variant returns FftResult with this array or a failure status and null.
+                Dispose successful results with allocator.
+            Throws: The ordinary call throws FftException on validation or short allocation.
+                Both variants propagate allocator exceptions.
         +/
         auto make(B, A)(ref B allocator, scope auto ref A input, size_t n)
             if (isVector!A)
         {
             return allocate(allocator, vector(input), n);
+        }
+
+        /// ditto
+        auto tryMake(B, A)(ref B allocator, scope auto ref A input, size_t n)
+            if (isVector!A)
+        {
+            return tryAllocate(allocator, vector(input), n);
         }
     }
     else
@@ -266,12 +363,20 @@ private template Operations(alias operation, alias allocate, alias execute, alia
                 A = Contiguous Mir vector or RCArray of float, double or complex values.
                 input = N samples or complex bins, preserved. N must be positive.
             Returns: GC array of N elements, or N / 2 + 1 complex bins for rfft.
-            Throws: Exception for unsupported lengths.
+                The try variant returns FftResult with this array or a failure status and null.
+            Throws: The ordinary transform throws FftException for unsupported lengths.
         +/
         auto result(A)(scope auto ref A input)
             if (isVector!A)
         {
             return operation(vector(input));
+        }
+
+        /// ditto
+        auto tryResult(A)(scope auto ref A input)
+            if (isVector!A)
+        {
+            return tryOperation(vector(input));
         }
 
         /++ Params:
@@ -280,13 +385,22 @@ private template Operations(alias operation, alias allocate, alias execute, alia
                 allocator = Supplies the result and temporary storage.
                 input = N samples or complex bins, preserved.
             Returns: Native array of N elements or N / 2 + 1 bins for makeRfft.
-                Dispose with allocator. Invalid lengths and short allocations return null.
-            Throws: Propagates allocator exceptions.
+                The try variant returns FftResult with this array or a failure status and null.
+                Dispose successful results with allocator.
+            Throws: The ordinary call throws FftException on validation or short allocation.
+                Both variants propagate allocator exceptions.
         +/
         auto make(B, A)(ref B allocator, scope auto ref A input)
             if (isVector!A)
         {
             return allocate(allocator, vector(input));
+        }
+
+        /// ditto
+        auto tryMake(B, A)(ref B allocator, scope auto ref A input)
+            if (isVector!A)
+        {
+            return tryAllocate(allocator, vector(input));
         }
     }
 
@@ -296,12 +410,20 @@ private template Operations(alias operation, alias allocate, alias execute, alia
             plan = Plan for N samples.
             input = N samples or bins, or N / 2 + 1 bins for irfft. Preserved.
         Returns: GC array of N elements, or N / 2 + 1 complex bins for rfft.
-        Throws: Exception for an invalid plan or inconsistent lengths.
+            The try variant returns FftResult with this array or a failure status and null.
+        Throws: The ordinary transform throws FftException for an invalid plan or inconsistent lengths.
     +/
     auto preparedResult(P, A)(ref const P plan, scope auto ref A input)
         if (__traits(hasMember, P, "scratchLength") && isVector!A)
     {
         return operation(plan, vector(input));
+    }
+
+    /// ditto
+    auto tryPreparedResult(P, A)(ref const P plan, scope auto ref A input)
+        if (__traits(hasMember, P, "scratchLength") && isVector!A)
+    {
+        return tryOperation(plan, vector(input));
     }
 
     /++ Params:
@@ -312,13 +434,22 @@ private template Operations(alias operation, alias allocate, alias execute, alia
             allocator = Supplies the result and scratch.
             input = N samples or bins, or N / 2 + 1 bins for makeIrfft. Preserved.
         Returns: Native array of N elements or N / 2 + 1 bins for makeRfft.
-            Dispose with allocator. Invalid lengths and short allocations return null.
-        Throws: Propagates allocator exceptions.
+            The try variant returns FftResult with this array or a failure status and null.
+            Dispose successful results with allocator.
+        Throws: The ordinary call throws FftException on validation or short allocation.
+            Both variants propagate allocator exceptions.
     +/
     auto preparedMake(P, B, A)(ref const P plan, ref B allocator, scope auto ref A input)
         if (__traits(hasMember, P, "scratchLength") && isVector!A)
     {
         return allocate(plan, allocator, vector(input));
+    }
+
+    /// ditto
+    auto tryPreparedMake(P, B, A)(ref const P plan, ref B allocator, scope auto ref A input)
+        if (__traits(hasMember, P, "scratchLength") && isVector!A)
+    {
+        return tryAllocate(plan, allocator, vector(input));
     }
 
     /++ Params:
@@ -388,41 +519,61 @@ private template Operations(alias operation, alias allocate, alias execute, alia
 
 // Alias each overload separately so imports of dfft and dfft_mir merge
 // without hiding or duplicating the native operations.
-private alias FftOps = Operations!(dfft.fft, dfft.makeFft, dfft.fftInto, dfft.tryFftInto);
+private alias FftOps = Operations!(dfft.fft, dfft.tryFft, dfft.makeFft,
+    dfft.tryMakeFft, dfft.fftInto, dfft.tryFftInto);
 alias fft = FftOps.result;
 alias fft = FftOps.preparedResult;
+alias tryFft = FftOps.tryResult;
+alias tryFft = FftOps.tryPreparedResult;
 alias makeFft = FftOps.make;
 alias makeFft = FftOps.preparedMake;
+alias tryMakeFft = FftOps.tryMake;
+alias tryMakeFft = FftOps.tryPreparedMake;
 alias fftInto = FftOps.into;
 alias fftInto = FftOps.preparedInto;
 alias tryFftInto = FftOps.tryInto;
 alias tryFftInto = FftOps.tryPreparedInto;
 
-private alias IfftOps = Operations!(dfft.ifft, dfft.makeIfft, dfft.ifftInto, dfft.tryIfftInto);
+private alias IfftOps = Operations!(dfft.ifft, dfft.tryIfft, dfft.makeIfft,
+    dfft.tryMakeIfft, dfft.ifftInto, dfft.tryIfftInto);
 alias ifft = IfftOps.result;
 alias ifft = IfftOps.preparedResult;
+alias tryIfft = IfftOps.tryResult;
+alias tryIfft = IfftOps.tryPreparedResult;
 alias makeIfft = IfftOps.make;
 alias makeIfft = IfftOps.preparedMake;
+alias tryMakeIfft = IfftOps.tryMake;
+alias tryMakeIfft = IfftOps.tryPreparedMake;
 alias ifftInto = IfftOps.into;
 alias ifftInto = IfftOps.preparedInto;
 alias tryIfftInto = IfftOps.tryInto;
 alias tryIfftInto = IfftOps.tryPreparedInto;
 
-private alias RfftOps = Operations!(dfft.rfft, dfft.makeRfft, dfft.rfftInto, dfft.tryRfftInto);
+private alias RfftOps = Operations!(dfft.rfft, dfft.tryRfft, dfft.makeRfft,
+    dfft.tryMakeRfft, dfft.rfftInto, dfft.tryRfftInto);
 alias rfft = RfftOps.result;
 alias rfft = RfftOps.preparedResult;
+alias tryRfft = RfftOps.tryResult;
+alias tryRfft = RfftOps.tryPreparedResult;
 alias makeRfft = RfftOps.make;
 alias makeRfft = RfftOps.preparedMake;
+alias tryMakeRfft = RfftOps.tryMake;
+alias tryMakeRfft = RfftOps.tryPreparedMake;
 alias rfftInto = RfftOps.into;
 alias rfftInto = RfftOps.preparedInto;
 alias tryRfftInto = RfftOps.tryInto;
 alias tryRfftInto = RfftOps.tryPreparedInto;
 
-private alias IrfftOps = Operations!(dfft.irfft, dfft.makeIrfft, dfft.irfftInto, dfft.tryIrfftInto, true);
+private alias IrfftOps = Operations!(dfft.irfft, dfft.tryIrfft, dfft.makeIrfft,
+    dfft.tryMakeIrfft, dfft.irfftInto, dfft.tryIrfftInto, true);
 alias irfft = IrfftOps.result;
 alias irfft = IrfftOps.preparedResult;
+alias tryIrfft = IrfftOps.tryResult;
+alias tryIrfft = IrfftOps.tryPreparedResult;
 alias makeIrfft = IrfftOps.make;
 alias makeIrfft = IrfftOps.preparedMake;
+alias tryMakeIrfft = IrfftOps.tryMake;
+alias tryMakeIrfft = IrfftOps.tryPreparedMake;
 alias irfftInto = IrfftOps.into;
 alias irfftInto = IrfftOps.preparedInto;
 alias tryIrfftInto = IrfftOps.tryInto;

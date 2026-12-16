@@ -4,7 +4,7 @@ import std.experimental.allocator : dispose;
 import std.experimental.allocator.mallocator : Mallocator;
 import std.math : abs;
 
-void main()
+int main()
 {
     double[7] x = [1, 2, 3, 4, 5, 6, 7];
     auto bins = rfft(x);
@@ -26,17 +26,23 @@ void main()
         assert(abs(v - fixedBack[i]) < 1e-12);
         assert(abs(v - dynamicBack[i]) < 1e-12);
     }
-    roundTrip(plan, x[]);
+    return roundTrip(plan, x[]) ? 0 : 1;
 }
 
-void roundTrip(ref const FftRealPlan!double plan, scope const(double)[] x) @nogc
+private bool roundTrip(ref const FftRealPlan!double plan, scope const(double)[] x) nothrow @nogc
 {
-    auto bins = plan.makeRfft(Mallocator.instance, x);
-    if (!bins.length) return;
+    auto binsResult = plan.tryMakeRfft(Mallocator.instance, x);
+    if (binsResult.status != FftStatus.success) return false;
+    auto bins = binsResult.value;
     scope(exit) Mallocator.instance.dispose(bins);
+    if (bins.length != plan.bins) return false;
 
-    auto back = plan.makeIrfft(Mallocator.instance, bins);
-    if (!back.length) return;
+    auto backResult = plan.tryMakeIrfft(Mallocator.instance, bins);
+    if (backResult.status != FftStatus.success) return false;
+    auto back = backResult.value;
     scope(exit) Mallocator.instance.dispose(back);
-    foreach (i, v; back) assert(abs(v - x[i]) < 1e-12);
+    if (back.length != x.length) return false;
+    foreach (i, v; back)
+        if (!(abs(v - x[i]) < 1e-12)) return false;
+    return true;
 }

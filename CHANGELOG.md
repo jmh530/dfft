@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- RC and custom allocator transforms now throw `FftException` for invalid arguments, and `make` transforms also throw it for short allocations. Replace empty-result checks with `tryRcRfft` or `tryMakeRfft` and compare `status` with `FftStatus.success`. All four transform directions have these variants. Exceptions from custom allocators still propagate.
+- Native array transforms now throw `FftException` on runtime validation failures. Use `tryFft`, `tryIfft`, `tryRfft` and `tryIrfft` for a nonthrowing `FftResult` with `status` and `value`. These also accept contiguous Mir inputs through `dfft_mir`.
 - Destination transforms now return `void` and throw `FftException` on invalid buffers. To handle failures without exceptions, replace boolean checks with an explicit comparison such as `plan.tryRfftInto(x, bins, work) == FftStatus.success`. The exception's `status` carries the same failure code.
 - Specifications now check `initialize` and return a boolean. Replace `forward` and `inverse` with `fftInto` and `ifftInto` for complex samples or `rfftInto` and `irfftInto` for real samples. Pass tables first, then input, output and explicit scratch. Each operation also has a `try` variant.
 - All prepared plans expose `spec` and `forwardScratchLength`. Complex plans with custom table owners also expose `hasUnordered`, `fftUnordered` and `ifftUnordered`.

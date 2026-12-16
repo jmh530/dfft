@@ -3,6 +3,7 @@ module dfft;
 
 import std.complex : Complex, conj;
 import std.exception : enforce;
+import core.attribute : mustuse;
 
 /// Result of a checked destination transform. Compare explicitly with
 /// `FftStatus.success`. A status cannot be used as a boolean.
@@ -11,7 +12,7 @@ struct FftStatus
     private enum Code : ubyte
     {
         uninitialized, success, invalidPlan, unsupportedLength,
-        lengthMismatch, insufficientTables, insufficientWorkspace, overlap
+        lengthMismatch, insufficientTables, insufficientWorkspace, overlap, insufficientStorage
     }
 
     private Code code;
@@ -37,9 +38,32 @@ struct FftStatus
     enum insufficientWorkspace = FftStatus(Code.insufficientWorkspace);
     /// Buffers overlap in a way the operation does not support.
     enum overlap = FftStatus(Code.overlap);
+    /// The allocator supplied too little storage for the result.
+    enum insufficientStorage = FftStatus(Code.insufficientStorage);
 }
 
-/// Thrown by destination transforms on validation failure.
+/++ Result of a try transform. Check `status` before using `value`.
+Params:
+    R = Result type of the corresponding ordinary transform.
++/
+@mustuse struct FftResult(R)
+{
+    /// FftStatus.success if the transform completed, otherwise the failure code.
+    FftStatus status;
+    /// Transform output on success. On failure this is R.init, including null for native slices.
+    R value;
+
+    /++ Returns: The transform output of type R, retaining the original ownership policy.
+        Throws: FftException with this result's status if the transform failed.
+    +/
+    R orThrow() @safe
+    {
+        checkStatus(status);
+        return value;
+    }
+}
+
+/// Thrown by transforms on validation failure.
 final class FftException : Exception
 {
     /// The same failure code returned by the corresponding try operation.
@@ -65,6 +89,7 @@ private void checkStatus()(FftStatus status) @safe pure
         case FftStatus.Code.insufficientTables: throw new FftException(status, "FFT coefficient buffer is too short");
         case FftStatus.Code.insufficientWorkspace: throw new FftException(status, "FFT workspace is too short");
         case FftStatus.Code.overlap: throw new FftException(status, "FFT buffers overlap");
+        case FftStatus.Code.insufficientStorage: throw new FftException(status, "FFT result allocation is too short");
     }
 }
 
@@ -800,6 +825,11 @@ struct FftComplexPlan(T)
     {
         const layout = requirements(length);
         enforce(layout.length, "Unsupported complex FFT length");
+        this(layout);
+    }
+
+    private this(FftComplexSpec!T layout) @safe pure nothrow
+    {
         auto data = new Z[layout.tableLength];
         layout.initializeUnchecked(data);
         this(layout, data);
@@ -1215,6 +1245,11 @@ struct FftRealPlan(T)
     {
         const layout = requirements(length);
         enforce(layout.length, "Unsupported real FFT length");
+        this(layout);
+    }
+
+    private this(FftRealSpec!T layout) @safe pure nothrow
+    {
         auto data = new Z[layout.tableLength];
         layout.initializeUnchecked(data);
         this(layout, data);
@@ -1582,20 +1617,49 @@ private size_t realWork(bool inverse, P)(ref const P plan) @safe pure nothrow @n
 
 private enum localWorkspaceBytes = 32 * 1024;
 
-private R preparedResult(alias execute, R, T, size_t N, size_t count, P, I)(
-    ref const P plan, scope const(I)[] input) @safe
+private FftResult!(O[]) dynamicResult(alias execute, O, P, I)(
+    ref const P plan, scope const(I)[] input, size_t expected, size_t count) @safe pure nothrow
 {
-    enforce(plan.length == N, "FFT plan length does not match static length");
+    if (!plan.length) return typeof(return)(FftStatus.invalidPlan);
+    if (input.length != expected) return typeof(return)(FftStatus.lengthMismatch);
+    auto output = new O[count];
+    const status = execute(plan, input, output);
+    return typeof(return)(status, status == FftStatus.success ? output : null);
+}
+
+// Keep full-sized arrays in the caller's return slot. Returning a nested
+// FftResult here can require additional copies of the entire transform.
+private FftStatus preparedFixedInto(alias execute, T, size_t N, P, I, O)(
+    ref const P plan, scope const(I)[] input, scope O[] output) @safe pure nothrow
+{
+    if (!plan.length) return FftStatus.invalidPlan;
+    if (plan.length != N) return FftStatus.lengthMismatch;
+    enum spec = P.requirements(N);
+    static if (complexCapable!(P, T) && (is(I == T) || is(O == T)))
+        enum count = spec.realScratchLength;
+    else static if (is(I == T))
+        enum count = spec.forwardScratchLength;
+    else
+        enum count = spec.scratchLength;
     static if (count <= localWorkspaceBytes / Complex!T.sizeof)
         Complex!T[count] work;
     else
         auto work = new Complex!T[count];
-    R result;
-    checkStatus(execute(plan, input, result[], work[]));
-    return result;
+    return execute(plan, input, output, work[]);
 }
 
-private O[] allocateTransform(alias execute, T, I, O, A)(ref A allocator,
+private FftStatus fixedInto(alias execute, T, size_t count, I, O)(
+    scope const(I)[] input, scope O[] output) @safe pure nothrow
+{
+    static assert(count != size_t.max, "Unsupported FFT length");
+    static if (count <= localWorkspaceBytes / Complex!T.sizeof)
+        Complex!T[count] work;
+    else
+        auto work = new Complex!T[count];
+    return execute(input, output, work[]);
+}
+
+private FftResult!(O[]) allocateTransform(alias execute, T, I, O, A)(ref A allocator,
     scope const(I)[] input, size_t length, size_t count)
 {
     import std.experimental.allocator : makeArray, dispose;
@@ -1603,18 +1667,19 @@ private O[] allocateTransform(alias execute, T, I, O, A)(ref A allocator,
     auto output = allocator.makeArray!O(length);
     bool keep;
     scope(exit) if (!keep && output.length) allocator.dispose(output);
-    if (output.length != length) return null;
+    if (output.length != length) return typeof(return)(FftStatus.insufficientStorage);
 
     {
         Complex!T[] workspace;
         if (count) workspace = allocator.makeArray!(Complex!T)(count);
         scope(exit) if (workspace.length) allocator.dispose(workspace);
-        if (workspace.length != count) return null;
+        if (workspace.length != count) return typeof(return)(FftStatus.insufficientWorkspace);
 
-        if (execute(input, output, workspace) != FftStatus.success) return null;
+        const status = execute(input, output, workspace);
+        if (status != FftStatus.success) return typeof(return)(status);
     }
     keep = true;
-    return output;
+    return typeof(return)(FftStatus.success, output);
 }
 
 private auto workspace(T)(size_t count) @safe pure nothrow
@@ -1751,15 +1816,21 @@ FftStatus tryFftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
         plan = Plan for N samples. Its coefficients are reused.
         input = N complex samples, preserved.
     Returns: New GC array containing N unscaled bins, DC first.
-    Throws: Exception for an invalid plan or input length.
+        tryFft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: fft throws FftException for an invalid plan or input length.
 +/
 Complex!T[] fft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe
     if (complexCapable!(P, T))
 {
-    enforce(plan.length && input.length == plan.length, "Incorrect fft input length");
-    auto output = new Complex!T[plan.length];
-    fftInto(plan, input, output);
-    return output;
+    return tryFft(plan, input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryFft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe pure nothrow
+    if (complexCapable!(P, T))
+{
+    return dynamicResult!(tryFftInto, Complex!T)(plan, input, plan.length, plan.length);
 }
 
 /++ Params:
@@ -1770,26 +1841,50 @@ Complex!T[] fft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe
         input = Preserved N complex samples.
     Returns: Static array of N unscaled complex bins, DC first.
         Scratch above 32 KiB uses the GC.
-    Throws: Exception if the plan length differs from N.
+        tryFft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: fft throws FftException if the plan length differs from N.
 +/
 auto fft(T, P, size_t N)(ref const P plan, scope auto ref const(Complex!T)[N] input) @safe
     if (complexCapable!(P, T) && N > 0)
 {
-    enum count = FftComplexPlan!T.requirements(N).scratchLength;
-    return preparedResult!(tryFftInto, Complex!T[N], T, N, count)(plan, input[]);
+    Complex!T[N] result;
+    checkStatus(preparedFixedInto!(tryFftInto, T, N)(plan, input[], result[]));
+    return result;
+}
+
+/// ditto
+FftResult!(Complex!T[N]) tryFft(T, P, size_t N)(ref const P plan, scope auto ref const(Complex!T)[N] input) @safe pure nothrow
+    if (complexCapable!(P, T) && N > 0)
+{
+    typeof(return) result;
+    result.status = preparedFixedInto!(tryFftInto, T, N)(plan, input[], result.value[]);
+    return result;
 }
 
 /++ Params:
         T = float or double.
         input = N complex samples, preserved. N must be positive.
     Returns: New GC array containing N unscaled bins, DC first.
-    Throws: Exception for unsupported or inconsistent lengths.
+        tryFft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: fft throws FftException for unsupported or inconsistent lengths.
 +/
 Complex!T[] fft(T)(scope const(Complex!T)[] input) @safe
     if (scalar!T)
 {
-    auto plan = FftComplexPlan!T(input.length);
-    return fft(plan, input);
+    return tryFft(input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryFft(T)(scope const(Complex!T)[] input) @safe pure nothrow
+    if (scalar!T)
+{
+    alias Plan = FftComplexPlan!T;
+    const spec = Plan.requirements(input.length);
+    if (!spec.length) return typeof(return)(FftStatus.unsupportedLength);
+    auto plan = Plan(spec);
+    return tryFft(plan, input);
 }
 
 /++ Params:
@@ -1798,19 +1893,24 @@ Complex!T[] fft(T)(scope const(Complex!T)[] input) @safe
         input = N complex samples, preserved.
     Returns: A static array of N unscaled complex bins, DC first.
         Temporary storage above 32 KiB uses the GC.
+        tryFft wraps the array in an FftResult with FftStatus.success.
+        Unsupported lengths are rejected at compile time.
 +/
 auto fft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure nothrow
     if (scalar!T && N > 0)
 {
-    enum count = fftWorkspaceLength!T(N);
-    static assert(count != size_t.max, "Unsupported FFT length");
-    static if (count <= localWorkspaceBytes / Complex!T.sizeof)
-        Complex!T[count] work;
-    else
-        auto work = new Complex!T[count];
     Complex!T[N] result;
-    const ok = tryFftInto(input[], result[], work[]);
-    assert(ok == FftStatus.success);
+    const status = fixedInto!(tryFftInto, T, fftWorkspaceLength!T(N))(input[], result[]);
+    assert(status == FftStatus.success);
+    return result;
+}
+
+/// ditto
+FftResult!(Complex!T[N]) tryFft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure nothrow
+    if (scalar!T && N > 0)
+{
+    typeof(return) result;
+    result.status = fixedInto!(tryFftInto, T, fftWorkspaceLength!T(N))(input[], result.value[]);
     return result;
 }
 
@@ -1820,15 +1920,25 @@ auto fft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure nothr
         allocator = Supplies the result and temporary storage. Dispose the
             returned array with this allocator before it goes out of scope.
         input = N complex samples, preserved.
-    Returns: Native array of N unscaled complex bins, or null for invalid
-        lengths or short allocations. Temporary storage is released before return.
-    Throws: Propagates allocator exceptions.
+    Returns: Native array of N unscaled complex bins. Dispose it with allocator.
+        tryMakeFft returns an FftResult with that array or a failure status and null.
+        Short result and workspace allocations report insufficientStorage and
+        insufficientWorkspace respectively. Temporary storage is released before return.
+    Throws: makeFft throws FftException for invalid arguments or short allocations.
+        Both variants propagate exceptions from allocator.
 +/
 Complex!T[] makeFft(A, T)(ref A allocator, scope const(Complex!T)[] input)
     if (scalar!T)
 {
+    return tryMakeFft(allocator, input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryMakeFft(A, T)(ref A allocator, scope const(Complex!T)[] input)
+    if (scalar!T)
+{
     const count = fftWorkspaceLength!T(input.length);
-    if (count == size_t.max) return null;
+    if (count == size_t.max) return typeof(return)(FftStatus.unsupportedLength);
     alias Z = Complex!T;
     return allocateTransform!(tryFftInto, T, Z, Z)(allocator, input, input.length, count);
 }
@@ -1841,16 +1951,28 @@ Complex!T[] makeFft(A, T)(ref A allocator, scope const(Complex!T)[] input)
         allocator = Supplies the result and temporary storage. Dispose the
             returned array with this allocator before it goes out of scope.
         input = N complex samples, preserved.
-    Returns: Native array of N unscaled complex bins, or null for invalid
-        lengths or short allocations. Temporary storage is released before return.
-    Throws: Propagates allocator exceptions.
+    Returns: Native array of N unscaled complex bins. Dispose it with allocator.
+        tryMakeFft returns an FftResult with that array or a failure status and null.
+        Short result and workspace allocations report insufficientStorage and
+        insufficientWorkspace respectively. Temporary storage is released before return.
+    Throws: makeFft throws FftException for invalid arguments or short allocations.
+        Both variants propagate exceptions from allocator.
 +/
 Complex!T[] makeFft(P, A, T)(ref const P plan, ref A allocator,
     scope const(Complex!T)[] input)
     if (complexCapable!(P, T))
 {
+    return tryMakeFft(plan, allocator, input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryMakeFft(P, A, T)(ref const P plan, ref A allocator,
+    scope const(Complex!T)[] input)
+    if (complexCapable!(P, T))
+{
     const n = plan.length;
-    if (!n || input.length != n) return null;
+    if (!n) return typeof(return)(FftStatus.invalidPlan);
+    if (input.length != n) return typeof(return)(FftStatus.lengthMismatch);
     FftStatus execute(scope const(Complex!T)[] x, scope Complex!T[] y, scope Complex!T[] w)
     {
         return tryFftInto(plan, x, y, w);
@@ -1976,15 +2098,21 @@ FftStatus tryIfftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
         plan = Plan for N samples. Its coefficients are reused.
         input = N bins in natural order, preserved.
     Returns: New GC array containing N normalized complex samples.
-    Throws: Exception for an invalid plan or input length.
+        tryIfft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: ifft throws FftException for an invalid plan or input length.
 +/
 Complex!T[] ifft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe
     if (complexCapable!(P, T))
 {
-    enforce(plan.length && input.length == plan.length, "Incorrect ifft input length");
-    auto output = new Complex!T[plan.length];
-    ifftInto(plan, input, output);
-    return output;
+    return tryIfft(plan, input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryIfft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe pure nothrow
+    if (complexCapable!(P, T))
+{
+    return dynamicResult!(tryIfftInto, Complex!T)(plan, input, plan.length, plan.length);
 }
 
 /++ Params:
@@ -1995,26 +2123,50 @@ Complex!T[] ifft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe
         input = Preserved N complex bins.
     Returns: Static array of N normalized samples.
         Scratch above 32 KiB uses the GC.
-    Throws: Exception if the plan length differs from N.
+        tryIfft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: ifft throws FftException if the plan length differs from N.
 +/
 auto ifft(T, P, size_t N)(ref const P plan, scope auto ref const(Complex!T)[N] input) @safe
     if (complexCapable!(P, T) && N > 0)
 {
-    enum count = FftComplexPlan!T.requirements(N).scratchLength;
-    return preparedResult!(tryIfftInto, Complex!T[N], T, N, count)(plan, input[]);
+    Complex!T[N] result;
+    checkStatus(preparedFixedInto!(tryIfftInto, T, N)(plan, input[], result[]));
+    return result;
+}
+
+/// ditto
+FftResult!(Complex!T[N]) tryIfft(T, P, size_t N)(ref const P plan, scope auto ref const(Complex!T)[N] input) @safe pure nothrow
+    if (complexCapable!(P, T) && N > 0)
+{
+    typeof(return) result;
+    result.status = preparedFixedInto!(tryIfftInto, T, N)(plan, input[], result.value[]);
+    return result;
 }
 
 /++ Params:
         T = float or double.
         input = N bins in natural order, preserved. N must be positive.
     Returns: New GC array containing N normalized complex samples.
-    Throws: Exception for unsupported or inconsistent lengths.
+        tryIfft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: ifft throws FftException for unsupported or inconsistent lengths.
 +/
 Complex!T[] ifft(T)(scope const(Complex!T)[] input) @safe
     if (scalar!T)
 {
-    auto plan = FftComplexPlan!T(input.length);
-    return ifft(plan, input);
+    return tryIfft(input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryIfft(T)(scope const(Complex!T)[] input) @safe pure nothrow
+    if (scalar!T)
+{
+    alias Plan = FftComplexPlan!T;
+    const spec = Plan.requirements(input.length);
+    if (!spec.length) return typeof(return)(FftStatus.unsupportedLength);
+    auto plan = Plan(spec);
+    return tryIfft(plan, input);
 }
 
 /++ Params:
@@ -2023,19 +2175,24 @@ Complex!T[] ifft(T)(scope const(Complex!T)[] input) @safe
         input = N complex bins in natural order, preserved.
     Returns: A static array of N normalized complex samples.
         Temporary storage above 32 KiB uses the GC.
+        tryIfft wraps the array in an FftResult with FftStatus.success.
+        Unsupported lengths are rejected at compile time.
 +/
 auto ifft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure nothrow
     if (scalar!T && N > 0)
 {
-    enum count = fftWorkspaceLength!T(N);
-    static assert(count != size_t.max, "Unsupported FFT length");
-    static if (count <= localWorkspaceBytes / Complex!T.sizeof)
-        Complex!T[count] work;
-    else
-        auto work = new Complex!T[count];
     Complex!T[N] result;
-    const ok = tryIfftInto(input[], result[], work[]);
-    assert(ok == FftStatus.success);
+    const status = fixedInto!(tryIfftInto, T, fftWorkspaceLength!T(N))(input[], result[]);
+    assert(status == FftStatus.success);
+    return result;
+}
+
+/// ditto
+FftResult!(Complex!T[N]) tryIfft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure nothrow
+    if (scalar!T && N > 0)
+{
+    typeof(return) result;
+    result.status = fixedInto!(tryIfftInto, T, fftWorkspaceLength!T(N))(input[], result.value[]);
     return result;
 }
 
@@ -2045,15 +2202,25 @@ auto ifft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure noth
         allocator = Supplies the result and temporary storage. Dispose the
             returned array with this allocator before it goes out of scope.
         input = N natural-order bins, preserved.
-    Returns: Native array of N normalized complex samples, or null for invalid
-        lengths or short allocations. Temporary storage is released before return.
-    Throws: Propagates allocator exceptions.
+    Returns: Native array of N normalized complex samples. Dispose it with allocator.
+        tryMakeIfft returns an FftResult with that array or a failure status and null.
+        Short result and workspace allocations report insufficientStorage and
+        insufficientWorkspace respectively. Temporary storage is released before return.
+    Throws: makeIfft throws FftException for invalid arguments or short allocations.
+        Both variants propagate exceptions from allocator.
 +/
 Complex!T[] makeIfft(A, T)(ref A allocator, scope const(Complex!T)[] input)
     if (scalar!T)
 {
+    return tryMakeIfft(allocator, input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryMakeIfft(A, T)(ref A allocator, scope const(Complex!T)[] input)
+    if (scalar!T)
+{
     const count = fftWorkspaceLength!T(input.length);
-    if (count == size_t.max) return null;
+    if (count == size_t.max) return typeof(return)(FftStatus.unsupportedLength);
     alias Z = Complex!T;
     return allocateTransform!(tryIfftInto, T, Z, Z)(allocator, input, input.length, count);
 }
@@ -2066,16 +2233,28 @@ Complex!T[] makeIfft(A, T)(ref A allocator, scope const(Complex!T)[] input)
         allocator = Supplies the result and temporary storage. Dispose the
             returned array with this allocator before it goes out of scope.
         input = N natural-order bins, preserved.
-    Returns: Native array of N normalized complex samples, or null for invalid
-        lengths or short allocations. Temporary storage is released before return.
-    Throws: Propagates allocator exceptions.
+    Returns: Native array of N normalized complex samples. Dispose it with allocator.
+        tryMakeIfft returns an FftResult with that array or a failure status and null.
+        Short result and workspace allocations report insufficientStorage and
+        insufficientWorkspace respectively. Temporary storage is released before return.
+    Throws: makeIfft throws FftException for invalid arguments or short allocations.
+        Both variants propagate exceptions from allocator.
 +/
 Complex!T[] makeIfft(P, A, T)(ref const P plan, ref A allocator,
     scope const(Complex!T)[] input)
     if (complexCapable!(P, T))
 {
+    return tryMakeIfft(plan, allocator, input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryMakeIfft(P, A, T)(ref const P plan, ref A allocator,
+    scope const(Complex!T)[] input)
+    if (complexCapable!(P, T))
+{
     const n = plan.length;
-    if (!n || input.length != n) return null;
+    if (!n) return typeof(return)(FftStatus.invalidPlan);
+    if (input.length != n) return typeof(return)(FftStatus.lengthMismatch);
     FftStatus execute(scope const(Complex!T)[] x, scope Complex!T[] y, scope Complex!T[] w)
     {
         return tryIfftInto(plan, x, y, w);
@@ -2256,15 +2435,21 @@ FftStatus tryRfftInto(P, T)(ref const P plan, scope const(T)[] input,
         plan = Plan for N samples. Its coefficients are reused.
         input = N real samples, preserved.
     Returns: New GC array containing N / 2 + 1 unscaled bins.
-    Throws: Exception for an invalid plan or input length.
+        tryRfft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: rfft throws FftException for an invalid plan or input length.
 +/
 Complex!T[] rfft(P, T)(ref const P plan, scope const(T)[] input) @safe
     if (realCapable!(P, T))
 {
-    enforce(plan.length && input.length == plan.length, "Incorrect rfft input length");
-    auto output = new Complex!T[plan.length / 2 + 1];
-    rfftInto(plan, input, output);
-    return output;
+    return tryRfft(plan, input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryRfft(P, T)(ref const P plan, scope const(T)[] input) @safe pure nothrow
+    if (realCapable!(P, T))
+{
+    return dynamicResult!(tryRfftInto, Complex!T)(plan, input, plan.length, plan.length / 2 + 1);
 }
 
 /++ Params:
@@ -2275,29 +2460,61 @@ Complex!T[] rfft(P, T)(ref const P plan, scope const(T)[] input) @safe
         input = Preserved N real samples.
     Returns: Static array of N / 2 + 1 unscaled complex bins, DC first.
         Scratch above 32 KiB uses the GC.
-    Throws: Exception if the plan length differs from N.
+        tryRfft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: rfft throws FftException if the plan length differs from N.
 +/
 auto rfft(P, T, size_t N)(ref const P plan, scope auto ref const(T)[N] input) @safe
     if (realCapable!(P, T) && N > 0)
 {
-    static if (complexCapable!(P, T))
-        enum count = FftComplexPlan!T.requirements(N).realScratchLength;
-    else
-        enum count = FftRealPlan!T.requirements(N).forwardScratchLength;
-    return preparedResult!(tryRfftInto, Complex!T[N / 2 + 1], T, N, count)(plan, input[]);
+    Complex!T[N / 2 + 1] result;
+    checkStatus(preparedFixedInto!(tryRfftInto, T, N)(plan, input[], result[]));
+    return result;
+}
+
+/// ditto
+FftResult!(Complex!T[N / 2 + 1]) tryRfft(P, T, size_t N)(ref const P plan, scope auto ref const(T)[N] input) @safe pure nothrow
+    if (realCapable!(P, T) && N > 0)
+{
+    typeof(return) result;
+    result.status = preparedFixedInto!(tryRfftInto, T, N)(plan, input[], result.value[]);
+    return result;
 }
 
 /++ Params:
         T = float or double.
         input = N real samples, preserved. N must be positive.
     Returns: New GC array containing N / 2 + 1 unscaled bins.
-    Throws: Exception for unsupported or inconsistent lengths.
+        tryRfft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: rfft throws FftException for unsupported or inconsistent lengths.
 +/
 Complex!T[] rfft(T)(scope const(T)[] input) @safe
     if (scalar!T)
 {
-    auto plan = FftRealPlan!T(input.length);
-    return rfft(plan, input);
+    return tryRfft(input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryRfft(T)(scope const(T)[] input) @safe pure nothrow
+    if (scalar!T)
+{
+    alias Plan = FftRealPlan!T;
+    const spec = Plan.requirements(input.length);
+    if (!spec.length) return typeof(return)(FftStatus.unsupportedLength);
+    auto plan = Plan(spec);
+    return tryRfft(plan, input);
+}
+
+///
+@safe pure nothrow unittest
+{
+    double[] x = [1, 2, 3, 4];
+    auto bins = tryRfft(x);
+    assert(bins.status == FftStatus.success);
+    assert(bins.value.length == 3 && bins.value[0] == Sample(10, 0));
+    auto empty = tryRfft(x[0 .. 0]);
+    assert(empty.status == FftStatus.unsupportedLength && empty.value is null);
 }
 
 /++ Params:
@@ -2306,19 +2523,24 @@ Complex!T[] rfft(T)(scope const(T)[] input) @safe
         input = N real samples, preserved.
     Returns: A static array of N / 2 + 1 unscaled complex bins, DC first.
         Temporary storage above 32 KiB uses the GC.
+        tryRfft wraps the array in an FftResult with FftStatus.success.
+        Unsupported lengths are rejected at compile time.
 +/
 auto rfft(T, size_t N)(scope auto ref const(T)[N] input) @safe pure nothrow
     if (scalar!T && N > 0)
 {
-    enum count = rfftWorkspaceLength!T(N);
-    static assert(count != size_t.max, "Unsupported FFT length");
-    static if (count <= localWorkspaceBytes / Complex!T.sizeof)
-        Complex!T[count] work;
-    else
-        auto work = new Complex!T[count];
     Complex!T[N / 2 + 1] result;
-    const ok = tryRfftInto(input[], result[], work[]);
-    assert(ok == FftStatus.success);
+    const status = fixedInto!(tryRfftInto, T, rfftWorkspaceLength!T(N))(input[], result[]);
+    assert(status == FftStatus.success);
+    return result;
+}
+
+/// ditto
+FftResult!(Complex!T[N / 2 + 1]) tryRfft(T, size_t N)(scope auto ref const(T)[N] input) @safe pure nothrow
+    if (scalar!T && N > 0)
+{
+    typeof(return) result;
+    result.status = fixedInto!(tryRfftInto, T, rfftWorkspaceLength!T(N))(input[], result.value[]);
     return result;
 }
 
@@ -2337,16 +2559,38 @@ auto rfft(T, size_t N)(scope auto ref const(T)[N] input) @safe pure nothrow
         allocator = Supplies both output and temporary storage. Keep it alive
             until the returned array has been disposed with the same allocator.
         input = Preserved N real samples.
-    Returns: Native array of N / 2 + 1 unscaled complex bins, or null on invalid lengths
-        or a short allocation. Temporary storage is disposed before return.
-    Throws: Propagates allocator exceptions.
+    Returns: Native array of N / 2 + 1 unscaled complex bins. Dispose it with allocator.
+        tryMakeRfft returns an FftResult with that array or a failure status and null.
+        Short result and workspace allocations report insufficientStorage and
+        insufficientWorkspace respectively. Temporary storage is released before return.
+    Throws: makeRfft throws FftException for invalid arguments or short allocations.
+        Both variants propagate exceptions from allocator.
 +/
 Complex!T[] makeRfft(A, T)(ref A allocator, scope const(T)[] input)
     if (scalar!T)
 {
+    return tryMakeRfft(allocator, input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryMakeRfft(A, T)(ref A allocator, scope const(T)[] input)
+    if (scalar!T)
+{
     const count = rfftWorkspaceLength!T(input.length);
-    if (count == size_t.max) return null;
+    if (count == size_t.max) return typeof(return)(FftStatus.unsupportedLength);
     return allocateTransform!(tryRfftInto, T, T, Complex!T)(allocator, input, input.length / 2 + 1, count);
+}
+
+///
+@system nothrow @nogc unittest
+{
+    import std.experimental.allocator : dispose;
+    import std.experimental.allocator.mallocator : Mallocator;
+    double[4] x = [1, 2, 3, 4];
+    auto bins = tryMakeRfft(Mallocator.instance, x);
+    assert(bins.status == FftStatus.success);
+    scope(exit) Mallocator.instance.dispose(bins.value);
+    assert(bins.value.length == 3 && bins.value[0] == Sample(10, 0));
 }
 
 /++ Params:
@@ -2357,16 +2601,28 @@ Complex!T[] makeRfft(A, T)(ref A allocator, scope const(T)[] input)
         allocator = Supplies both output and temporary storage. Keep it alive
             until the returned array has been disposed with the same allocator.
         input = Preserved N real samples.
-    Returns: Native array of N / 2 + 1 unscaled complex bins, or null on invalid lengths
-        or a short allocation. Temporary storage is disposed before return.
-    Throws: Propagates allocator exceptions.
+    Returns: Native array of N / 2 + 1 unscaled complex bins. Dispose it with allocator.
+        tryMakeRfft returns an FftResult with that array or a failure status and null.
+        Short result and workspace allocations report insufficientStorage and
+        insufficientWorkspace respectively. Temporary storage is released before return.
+    Throws: makeRfft throws FftException for invalid arguments or short allocations.
+        Both variants propagate exceptions from allocator.
 +/
 Complex!T[] makeRfft(P, A, T)(ref const P plan, ref A allocator,
     scope const(T)[] input)
     if (realCapable!(P, T))
 {
+    return tryMakeRfft(plan, allocator, input).orThrow();
+}
+
+/// ditto
+FftResult!(Complex!T[]) tryMakeRfft(P, A, T)(ref const P plan, ref A allocator,
+    scope const(T)[] input)
+    if (realCapable!(P, T))
+{
     const n = plan.length;
-    if (!n || input.length != n) return null;
+    if (!n) return typeof(return)(FftStatus.invalidPlan);
+    if (input.length != n) return typeof(return)(FftStatus.lengthMismatch);
     FftStatus execute(scope const(T)[] x, scope Complex!T[] y, scope Complex!T[] w)
     {
         return tryRfftInto(plan, x, y, w);
@@ -2524,15 +2780,21 @@ FftStatus tryIrfftInto(P, T)(ref const P plan, scope const(Complex!T)[] input,
         plan = Plan for N samples. Its coefficients are reused.
         input = N / 2 + 1 nonnegative bins, preserved.
     Returns: New GC array containing N normalized real samples.
-    Throws: Exception for an invalid plan or input length.
+        tryIrfft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: irfft throws FftException for an invalid plan or input length.
 +/
 T[] irfft(P, T)(ref const P plan, scope const(Complex!T)[] input) @safe
     if (realCapable!(P, T))
 {
-    enforce(plan.length && input.length == plan.length / 2 + 1, "Incorrect irfft input length");
-    auto output = new T[plan.length];
-    irfftInto(plan, input, output);
-    return output;
+    return tryIrfft(plan, input).orThrow();
+}
+
+/// ditto
+FftResult!(T[]) tryIrfft(P, T)(ref const P plan, scope const(Complex!T)[] input) @safe pure nothrow
+    if (realCapable!(P, T))
+{
+    return dynamicResult!(tryIrfftInto, T)(plan, input, plan.length / 2 + 1, plan.length);
 }
 
 /++ Params:
@@ -2544,16 +2806,25 @@ T[] irfft(P, T)(ref const P plan, scope const(Complex!T)[] input) @safe
         input = Preserved half spectrum.
     Returns: Static array of N normalized samples.
         Scratch above 32 KiB uses the GC.
-    Throws: Exception if the plan length differs from N.
+        tryIrfft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: irfft throws FftException if the plan length differs from N.
 +/
 auto irfft(size_t N, P, T, size_t M)(ref const P plan, scope auto ref const(Complex!T)[M] input) @safe
     if (realCapable!(P, T) && N > 0 && M == N / 2 + 1)
 {
-    static if (complexCapable!(P, T))
-        enum count = FftComplexPlan!T.requirements(N).realScratchLength;
-    else
-        enum count = FftRealPlan!T.requirements(N).scratchLength;
-    return preparedResult!(tryIrfftInto, T[N], T, N, count)(plan, input[]);
+    T[N] result;
+    checkStatus(preparedFixedInto!(tryIrfftInto, T, N)(plan, input[], result[]));
+    return result;
+}
+
+/// ditto
+FftResult!(T[N]) tryIrfft(size_t N, P, T, size_t M)(ref const P plan, scope auto ref const(Complex!T)[M] input) @safe pure nothrow
+    if (realCapable!(P, T) && N > 0 && M == N / 2 + 1)
+{
+    typeof(return) result;
+    result.status = preparedFixedInto!(tryIrfftInto, T, N)(plan, input[], result.value[]);
+    return result;
 }
 
 /++ Params:
@@ -2561,14 +2832,26 @@ auto irfft(size_t N, P, T, size_t M)(ref const P plan, scope auto ref const(Comp
         input = N / 2 + 1 nonnegative bins, preserved.
         n = Original positive real sample count N.
     Returns: New GC array containing N normalized real samples.
-    Throws: Exception for unsupported or inconsistent lengths.
+        tryIrfft returns the same result in an FftResult, or a failure status
+        with the default value for the result type.
+    Throws: irfft throws FftException for unsupported or inconsistent lengths.
 +/
 T[] irfft(T)(scope const(Complex!T)[] input, size_t n) @safe
     if (scalar!T)
 {
-    enforce(input.length == n / 2 + 1, "Incorrect half-spectrum length");
-    auto plan = FftRealPlan!T(n);
-    return irfft(plan, input);
+    return tryIrfft(input, n).orThrow();
+}
+
+/// ditto
+FftResult!(T[]) tryIrfft(T)(scope const(Complex!T)[] input, size_t n) @safe pure nothrow
+    if (scalar!T)
+{
+    alias Plan = FftRealPlan!T;
+    const spec = Plan.requirements(n);
+    if (!spec.length) return typeof(return)(FftStatus.unsupportedLength);
+    if (input.length != n / 2 + 1) return typeof(return)(FftStatus.lengthMismatch);
+    auto plan = Plan(spec);
+    return tryIrfft(plan, input);
 }
 
 /++ Params:
@@ -2579,19 +2862,24 @@ T[] irfft(T)(scope const(Complex!T)[] input, size_t n) @safe
             components are ignored.
     Returns: A static array of N normalized real samples.
         Temporary storage above 32 KiB uses the GC.
+        tryIrfft wraps the array in an FftResult with FftStatus.success.
+        Unsupported lengths are rejected at compile time.
 +/
 auto irfft(size_t N, T, size_t M)(scope auto ref const(Complex!T)[M] input) @safe pure nothrow
     if (scalar!T && N > 0 && M == N / 2 + 1)
 {
-    enum count = irfftWorkspaceLength!T(N);
-    static assert(count != size_t.max, "Unsupported FFT length");
-    static if (count <= localWorkspaceBytes / Complex!T.sizeof)
-        Complex!T[count] work;
-    else
-        auto work = new Complex!T[count];
     T[N] result;
-    const ok = tryIrfftInto(input[], result[], work[]);
-    assert(ok == FftStatus.success);
+    const status = fixedInto!(tryIrfftInto, T, irfftWorkspaceLength!T(N))(input[], result[]);
+    assert(status == FftStatus.success);
+    return result;
+}
+
+/// ditto
+FftResult!(T[N]) tryIrfft(size_t N, T, size_t M)(scope auto ref const(Complex!T)[M] input) @safe pure nothrow
+    if (scalar!T && N > 0 && M == N / 2 + 1)
+{
+    typeof(return) result;
+    result.status = fixedInto!(tryIrfftInto, T, irfftWorkspaceLength!T(N))(input[], result.value[]);
     return result;
 }
 
@@ -2614,15 +2902,26 @@ auto irfft(size_t N, T, size_t M)(scope auto ref const(Complex!T)[M] input) @saf
             until the returned array has been disposed with the same allocator.
         input = Preserved N / 2 + 1 nonnegative bins.
         n = Original positive real sample count N.
-    Returns: Native array of N normalized real samples, or null on invalid lengths
-        or a short allocation. Temporary storage is disposed before return.
-    Throws: Propagates allocator exceptions.
+    Returns: Native array of N normalized real samples. Dispose it with allocator.
+        tryMakeIrfft returns an FftResult with that array or a failure status and null.
+        Short result and workspace allocations report insufficientStorage and
+        insufficientWorkspace respectively. Temporary storage is released before return.
+    Throws: makeIrfft throws FftException for invalid arguments or short allocations.
+        Both variants propagate exceptions from allocator.
 +/
 T[] makeIrfft(A, T)(ref A allocator, scope const(Complex!T)[] input, size_t n)
     if (scalar!T)
 {
+    return tryMakeIrfft(allocator, input, n).orThrow();
+}
+
+/// ditto
+FftResult!(T[]) tryMakeIrfft(A, T)(ref A allocator, scope const(Complex!T)[] input, size_t n)
+    if (scalar!T)
+{
     const count = irfftWorkspaceLength!T(n);
-    if (count == size_t.max || input.length != n / 2 + 1) return null;
+    if (count == size_t.max) return typeof(return)(FftStatus.unsupportedLength);
+    if (input.length != n / 2 + 1) return typeof(return)(FftStatus.lengthMismatch);
     return allocateTransform!(tryIrfftInto, T, Complex!T, T)(allocator, input, n, count);
 }
 
@@ -2634,16 +2933,28 @@ T[] makeIrfft(A, T)(ref A allocator, scope const(Complex!T)[] input, size_t n)
         allocator = Supplies both output and temporary storage. Keep it alive
             until the returned array has been disposed with the same allocator.
         input = Preserved N / 2 + 1 nonnegative bins.
-    Returns: Native array of N normalized real samples, or null on invalid lengths
-        or a short allocation. Temporary storage is disposed before return.
-    Throws: Propagates allocator exceptions.
+    Returns: Native array of N normalized real samples. Dispose it with allocator.
+        tryMakeIrfft returns an FftResult with that array or a failure status and null.
+        Short result and workspace allocations report insufficientStorage and
+        insufficientWorkspace respectively. Temporary storage is released before return.
+    Throws: makeIrfft throws FftException for invalid arguments or short allocations.
+        Both variants propagate exceptions from allocator.
 +/
 T[] makeIrfft(P, A, T)(ref const P plan, ref A allocator,
     scope const(Complex!T)[] input)
     if (realCapable!(P, T))
 {
+    return tryMakeIrfft(plan, allocator, input).orThrow();
+}
+
+/// ditto
+FftResult!(T[]) tryMakeIrfft(P, A, T)(ref const P plan, ref A allocator,
+    scope const(Complex!T)[] input)
+    if (realCapable!(P, T))
+{
     const n = plan.length;
-    if (!n || input.length != n / 2 + 1) return null;
+    if (!n) return typeof(return)(FftStatus.invalidPlan);
+    if (input.length != n / 2 + 1) return typeof(return)(FftStatus.lengthMismatch);
     FftStatus execute(scope const(Complex!T)[] x, scope T[] y, scope Complex!T[] w)
     {
         return tryIrfftInto(plan, x, y, w);
