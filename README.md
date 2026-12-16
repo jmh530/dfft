@@ -40,13 +40,100 @@ With `double[8] x`, both `rfft(x)` and `plan.rfft(x)` return `Sample[5]`. A dyna
 
 For five fixed bins, `irfft!8(bins)` and `plan.irfft!8(bins)` return `double[8]`. Omit the template argument on a plan to get a dynamic result, even with fixed bins. The plan checks the requested length at runtime and throws on a mismatch, including when two lengths have the same bin count.
 
-Fixed results use local storage for up to 32 KiB of temporary workspace and the GC above that limit. One-off calls count tables and scratch together. Prepared calls count only scratch. The limit excludes input and result arrays. Use explicit-workspace `Into` calls for guaranteed `@nogc` execution.
+Fixed results use local storage for up to 32 KiB of temporary workspace and the GC above that limit. One-off calls count tables and scratch together. Prepared calls count only scratch. The limit excludes input and result arrays. Use the `try` variants with explicit workspace for guaranteed `nothrow @nogc` execution.
 
 The [fixed array and Mallocator example](examples/results.d) shows both round trips. `makeFft`, `makeIfft`, `makeRfft` and `makeIrfft` request the result first, then one temporary buffer if needed. With a plan only scratch is temporary. Each call releases temporary storage before returning. Dispose the result with the same allocator. Invalid dimensions or short allocations return null, and allocator exceptions propagate.
 
 For a custom table owner, pass a storage type or factory to `prepareFft!Owner(FftRealPlan!double.requirements(n))`. Check the returned plan's `length` for zero before use. The factory receives a complex element count. The plan borrows a fresh slice on each call so inline storage can move safely. See the [inline and move-only C heap owners](tests/allocation.d). For existing buffers, use the specification directly as shown below.
 
-The `Into` calls return false on invalid dimensions, insufficient workspace or prohibited overlap, leaving the destination unchanged. Check the return value before using the result. Keep all buffers disjoint except that complex transforms allow identical input and output for in-place execution. Omit workspace to permit GC allocation. Pass an explicit buffer or `null` for allocation-free execution. Explicit `null` means zero available elements.
+### Choose how to handle destination errors
+
+Use `fftInto`, `ifftInto`, `rfftInto` or `irfftInto` when a failed transform should throw. Each returns `void`. The matching `tryFftInto`, `tryIfftInto`, `tryRfftInto` and `tryIrfftInto` return an `FftStatus` instead. Both paths use the same checks and leave the destination unchanged on validation failure.
+
+Keep all buffers disjoint except that complex transforms allow identical input and output for in-place execution. For one-off and prepared calls, omit workspace to permit GC allocation or pass `null` for zero available elements. Specification calls always take an explicit scratch argument.
+
+```d
+import dfft;
+import std.math : abs;
+
+void main() @safe
+{
+    auto plan = FftRealPlan!double(8);
+    double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
+    Sample[5] bins;
+    plan.rfftInto(x, bins, null); // Forward needs no scratch at this length.
+
+    double[8] back;
+    try
+    {
+        plan.irfftInto(bins, back, null);
+        assert(0);
+    }
+    catch (FftException e)
+    {
+        if (e.status != FftStatus.insufficientWorkspace) throw e;
+        auto scratch = new Sample[plan.scratchLength];
+        plan.irfftInto(bins, back, scratch);
+    }
+    foreach (i, v; back) assert(abs(v - x[i]) < 1e-12);
+}
+```
+
+For a nonthrowing caller, compare the result explicitly with `FftStatus.success`. The compiler rejects boolean checks such as `if (status)` and `if (!status)` because a status distinguishes several kinds of failure.
+
+```d
+import dfft;
+
+FftStatus roundTrip(ref const FftRealPlan!double plan, scope double[] x,
+    scope Sample[] bins, scope Sample[] scratch) @safe pure nothrow @nogc
+{
+    auto status = plan.tryRfftInto(x, bins, scratch);
+    if (status != FftStatus.success) return status;
+    return plan.tryIrfftInto(bins, x, scratch);
+}
+
+int main() @safe
+{
+    auto plan = FftRealPlan!double(8);
+    double[8] x = [1, 0, 0, 0, 0, 0, 0, 0];
+    Sample[5] bins;
+    Sample[4] scratch;
+    if (roundTrip(plan, x, bins, scratch) != FftStatus.success) return 1;
+    return x[0] == 1 ? 0 : 1;
+}
+```
+
+With explicit workspace the `try` calls are `nothrow @nogc`. With `-preview=dip1008`, the throwing variants can also run in `@nogc` code. They can still throw. DIP1008 does not eliminate the GC workspace used when scratch is omitted.
+
+| `FftStatus` | Meaning |
+| --- | --- |
+| `success` | The destination contains the transform. |
+| `invalidPlan` | The plan or specification has zero length. |
+| `unsupportedLength` | A one-off transform has zero length or its storage size cannot be represented. |
+| `lengthMismatch` | The input or output length does not match the required shape. |
+| `insufficientTables` | The coefficient buffer is too short. |
+| `insufficientWorkspace` | The workspace or scratch buffer is too short. |
+| `overlap` | Buffers overlap where separate storage is required. |
+| `uninitialized` | Default value of a status variable before assignment. |
+
+### Check for errors
+
+| Call | How to detect a failure |
+| --- | --- |
+| `FftRealPlan!T.supports(n)`, `FftComplexPlan!T.supports(n)` | `false` for zero or an unrepresentable length |
+| `requirements(n)` | `spec.length == 0` for an unsupported length |
+| `fftWorkspaceLength`, `rfftWorkspaceLength`, `irfftWorkspaceLength` | `size_t.max` for invalid lengths or an overflowing combined workspace |
+| `FftRealPlan!T(n)`, `FftComplexPlan!T(n)` | Throw `Exception` for an unsupported length |
+| `prepareFft(spec)`, `prepareFft!Owner(spec)` | `plan.length == 0` for an invalid specification or insufficient table storage |
+| `fft`, `ifft`, `rfft`, `irfft` | Throw `Exception` for a runtime length mismatch or unsupported length |
+| `rcFft`, `rcIfft`, `rcRfft`, `rcIrfft` | Empty `RCArray` for invalid lengths |
+| `makeFft`, `makeIfft`, `makeRfft`, `makeIrfft` | `null` for invalid lengths or short allocations |
+| Destination transforms | `FftException` for the ordinary call or a failure status for the `try` variant |
+| `fftUnordered`, `ifftUnordered` | `false` for an unsupported plan or wrong buffer length |
+| `spec.initialize(tables)` | `false` for an invalid specification or short table buffer, without writing |
+| `spec.*Into(tables, input, output, scratch)` | Same checks as the corresponding plan, plus table length and overlap checks |
+
+The transform rows apply to both one-off and prepared calls where available. A zero workspace or table count can be valid. Check the plan or specification's **length** to determine whether preparation succeeded. Size queries do not check available memory. Errors thrown by allocators and table owners propagate to the caller.
 
 ### Mir buffers
 
@@ -59,7 +146,6 @@ import dfft;
 import dfft_mir;
 import mir.ndslice.allocation : rcslice;
 import mir.rc.array : RCArray;
-import std.exception : enforce;
 import std.math : abs;
 
 void main() @safe
@@ -74,8 +160,8 @@ void main() @safe
     auto half = RCArray!Sample(plan.bins);
     auto scratch = rcslice!Sample(plan.scratchLength);
     double[7] restored;
-    enforce(plan.rfftInto(x, half, scratch));
-    enforce(plan.irfftInto(half, restored, scratch));
+    plan.rfftInto(x, half, scratch);
+    plan.irfftInto(half, restored, scratch);
     foreach (i, v; restored)
     {
         assert(abs(v - x[i]) < 1e-12);
@@ -95,7 +181,7 @@ void main() @safe
 | `rcRfft(x)` | `plan.rcRfft(x)` | `RCArray!(Complex!T)` of `n / 2 + 1` complex bins |
 | `rcIrfft(bins, n)` | `plan.rcIrfft(bins)` | `RCArray!T` of `n` real samples |
 
-Invalid lengths return an empty owner. Check `length` before indexing or slicing. Each call uses reference counting for the result and any temporary storage. The examples use `@nogc` and still allocate reference-counted memory. For repeated calls with no allocations, reuse buffers with the explicit-workspace `Into` operations above.
+Invalid lengths return an empty owner. Check `length` before indexing or slicing. Each call uses reference counting for the result and any temporary storage. The examples use `@nogc` and still allocate reference-counted memory. For repeated calls with no allocations, reuse buffers with the explicit-workspace `try` operations above.
 
 #### Round trip from a Mir slice
 
@@ -225,8 +311,8 @@ int main() @safe
     {
         x[] = 0;
         x[j] = 1;
-        if (!plan.rfftInto(x, bins, scratch)) return 1;
-        if (!plan.irfftInto(bins, x, scratch)) return 1;
+        plan.rfftInto(x, bins, scratch);
+        plan.irfftInto(bins, x, scratch);
         assert(abs(x[j] - 1) < 1e-12);
     }
     return 0;
@@ -257,9 +343,9 @@ int main() @safe
     double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
     auto bins = new Sample[plan.realBins];
     auto work = new Sample[plan.realScratchLength];
-    if (!plan.rfftInto(x, bins, work)) return 1;
+    plan.rfftInto(x, bins, work);
     double[8] back;
-    if (!plan.irfftInto(bins, back, work)) return 1;
+    plan.irfftInto(bins, back, work);
     foreach (i, v; back) assert(abs(v - x[i]) < 1e-12);
     return 0;
 }
@@ -276,7 +362,7 @@ Both native plan types provide `requirements(n)`. Use it to budget memory before
 ```d
 import dfft;
 
-void main() @safe pure nothrow @nogc
+int main() @safe pure nothrow @nogc
 {
     enum layout = FftRealPlan!double.requirements(22);
     static assert(layout.length == 22);
@@ -287,16 +373,40 @@ void main() @safe pure nothrow @nogc
     x[] = 0;
     x[1] = 1;
 
-    layout.initialize(tables[]);
-    layout.forward(tables[], x[], bins[], work[]);
-    layout.inverse(tables[], bins[], x[], work[]);
+    if (!layout.initialize(tables)) return 1;
+    if (layout.tryRfftInto(tables, x, bins, work) != FftStatus.success) return 1;
+    if (layout.tryIrfftInto(tables, bins, x, work) != FftStatus.success) return 1;
     assert(x[1] > 0.999999999999);
+    return 0;
 }
 ```
 
 The layout holds sizes only. Initialize the tables once, then pass them unchanged to each transform. Each call borrows disjoint slices. The caller owns their memory and can release it after the last use. A copied layout keeps no pointers into those buffers. Count `tableLength`, `bins`, `forwardScratchLength` and `scratchLength` in `Complex!T` elements. The last count is sufficient for both directions. At n = 22 the example needs 52 table elements, 12 bins and 35 scratch elements, or 24 scratch elements for forward only.
 
-For complex data use `FftComplexPlan!T.requirements(n)`, then `layout.forward(tables, buffer, work)` and `layout.inverse(tables, buffer, work)` in place. `FftComplexSpec.bins` counts all n complex bins. On the owning `FftComplexPlan`, use `plan.bins` for complex transforms and `plan.realBins` for the half spectrum. For example, at n = 8 the complex buffer holds 8 values and the real transform produces 5 bins.
+Specification calls take native slices and require an explicit scratch argument. Pass `null` when no scratch is needed. The checks run in release builds and cannot tell whether the coefficients were initialized correctly. Keep the tables separate from every other buffer and reinitialize them whenever the specification changes.
+
+For complex data, use distinct input and output buffers to preserve the input, or pass the same buffer twice for in-place execution. Here the forward transform preserves `x` and the inverse overwrites `bins`.
+
+```d
+import dfft;
+import std.complex : abs;
+
+int main() @safe pure nothrow @nogc
+{
+    enum spec = FftComplexPlan!double.requirements(7);
+    Sample[spec.tableLength] tables;
+    Sample[spec.scratchLength] work;
+    Sample[spec.length] x, bins;
+    foreach (i, ref v; x) v = Sample(i, 1);
+    if (!spec.initialize(tables)) return 1;
+    if (spec.tryFftInto(tables, x, bins, work) != FftStatus.success) return 1;
+    if (spec.tryIfftInto(tables, bins, bins, work) != FftStatus.success) return 1;
+    foreach (i, v; bins) assert(abs(v - x[i]) < 1e-12);
+    return 0;
+}
+```
+
+To reuse these complex tables for real signals, use `spec.rfftInto` and `spec.irfftInto` with `spec.realBins` bins and `spec.realScratchLength` scratch elements. The complex spectrum still has `spec.bins == spec.length` elements.
 
 ### Choose how to allocate
 
@@ -329,18 +439,18 @@ int main() @safe
     auto plan = FftComplexPlan!double(1024);
     Sample[1024] a, b;
     a[] = Sample(1, 0);
-    if (!plan.fftInto(a, b, null)) return 1; // preserves a
-    if (!plan.ifftInto(b, b, null)) return 1; // in place
+    plan.fftInto(a, b, null); // preserves a
+    plan.ifftInto(b, b, null); // in place
     assert(a == b);
     return 0;
 }
 ```
 
-`Sample` aliases `Complex!double`. Use `FftComplexPlan!float` or `FftRealPlan!float` for single precision. Plan copies share read-only coefficients. Use separate mutable buffers per concurrent call and share an [immutable plan](examples/shared.d). No call retains sample storage.
+`Sample` aliases `Complex!double`. Use `FftComplexPlan!float` or `FftRealPlan!float` for single precision. Copies of GC plans share read-only coefficients. Custom plans follow the table owner's copy and move semantics. Use separate mutable buffers per concurrent call and share an [immutable plan](examples/shared.d). No call retains sample storage.
 
 The forward sum uses exp(−2πijk/n) with DC first. Inversion uses the opposite sign and divides by n. A real spectrum has `floor(n/2)+1` bins. Negative frequencies follow by conjugation. Imaginary DC and Nyquist components are ignored on inverse. For powers of two, complex transforms and packed real forward transforms need zero scratch. A packed real inverse needs `floor(n/2)` complex elements.
 
-Check `FftComplexPlan!T.supports(n)` or `FftRealPlan!T.supports(n)` before constructing a plan for a runtime length. Unsupported lengths and invalid shapes in allocating calls throw `Exception`. The low-level specification operations have preconditions which may be unchecked in release builds. There is no implicit padding, cropping or range conversion.
+Use `FftComplexPlan!T.supports(n)` or `FftRealPlan!T.supports(n)` to check a runtime length before constructing a plan. See [how to check for errors](#check-for-errors) for each allocation policy. There is no implicit padding, cropping or range conversion.
 
 If `plan.hasUnordered` is true, use `plan.fftUnordered(buffer)` and `plan.ifftUnordered(buffer)` as a matched pair for convolution or power computations that never index by frequency. Both return false without writing for unsupported lengths or a wrong buffer size. Never serialize that bin order or mix it with ordinary bins. The optional `dfft_backend.BackendPlan!(T, Backend)` adapter handles custom kernels under their own constraints.
 

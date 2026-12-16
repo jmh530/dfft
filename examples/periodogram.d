@@ -8,7 +8,7 @@ private void periodogram(ref const FftRealPlan!double plan,
     scope Sample[] scratch, scope double[] density) @safe pure nothrow @nogc
 in (rate > 0 && density.length == plan.bins)
 {
-    if (!plan.rfftInto(samples, bins, scratch)) assert(0, "Invalid FFT buffers");
+    if (plan.tryRfftInto(samples, bins, scratch) != FftStatus.success) assert(0, "Invalid FFT buffers");
     foreach (k, z; bins)
     {
         // DC and an even-length Nyquist bin have no negative-frequency partner.

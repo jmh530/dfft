@@ -382,8 +382,8 @@ private void checkOwners() @system @nogc
         assert(restored == data[]);
         Sample[5] half;
         Sample[8] work;
-        assert(moved.rfftInto(x[0 .. 8], half, work));
-        assert(moved.irfftInto(half, x[0 .. 8], work));
+        assert(moved.tryRfftInto(x[0 .. 8], half, work) == FftStatus.success);
+        assert(moved.tryIrfftInto(half, x[0 .. 8], work) == FftStatus.success);
     }
     assert(HeapTables!Sample.allocated == 1 && HeapTables!Sample.freed == 1);
 }

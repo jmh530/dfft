@@ -2,7 +2,7 @@
 import dfft;
 import std.math : abs;
 
-void main() @safe pure nothrow @nogc
+int main() @safe pure nothrow @nogc
 {
     enum layout = FftRealPlan!double.requirements(22);
     static assert(layout.length == 22);
@@ -11,13 +11,14 @@ void main() @safe pure nothrow @nogc
     Sample[layout.scratchLength] scratch;
     double[layout.length] samples;
 
-    layout.initialize(tables[]);
+    if (!layout.initialize(tables[])) return 1;
     foreach (shift; 0 .. samples.length)
     {
         samples[] = 0;
         samples[shift] = 1;
-        layout.forward(tables[], samples[], bins[], scratch[]);
-        layout.inverse(tables[], bins[], samples[], scratch[]);
+        if (layout.tryRfftInto(tables[], samples[], bins[], scratch[]) != FftStatus.success) return 1;
+        if (layout.tryIrfftInto(tables[], bins[], samples[], scratch[]) != FftStatus.success) return 1;
         foreach (i, v; samples) assert(abs(v - (i == shift)) < 1e-12);
     }
+    return 0;
 }

@@ -1,7 +1,22 @@
 import dfft;
-import std.exception : collectException, enforce;
+import std.exception : enforce;
 import std.math : abs;
 import std.complex : abs;
+
+// DIP1008 caught exceptions are scoped. Inspect them inside the catch.
+private bool throwsException(T)(scope lazy T expression) @safe
+{
+    try { cast(void) expression; }
+    catch (Exception e) { return true; }
+    return false;
+}
+
+private FftStatus failureOf(scope lazy void expression) @safe
+{
+    try { expression; }
+    catch (FftException e) { return e.status; }
+    return FftStatus.success;
+}
 
 // Run with contracts disabled so that failure checks cannot depend on assertions.
 void main() @safe
@@ -22,57 +37,177 @@ void main() @safe
     auto full = complexPlan.fft(z);
     auto restored = complexPlan.ifft(full);
     foreach (i, v; z) enforce(abs(restored[i] - v) < 1e-12);
-    enforce(complexPlan.fftInto(z, outBins, work));
+    enforce(complexPlan.tryFftInto(z, outBins, work) == FftStatus.success);
     enforce(outBins[] == full);
-    enforce(!complexPlan.fftInto(z, outBins, null));
-    enforce(!complexPlan.fftInto(z, outBins, outBins));
+    enforce(complexPlan.tryFftInto(z, outBins, null) == FftStatus.insufficientWorkspace);
+    enforce(complexPlan.tryFftInto(z, outBins, outBins) == FftStatus.overlap);
     enforce(!complexPlan.fftUnordered(outBins));
     enforce(outBins[] == full);
-    enforce(complexPlan.ifftInto(outBins, outBins));
+    enforce(complexPlan.tryIfftInto(outBins, outBins) == FftStatus.success);
     foreach (i, v; z) enforce(abs(outBins[i] - v) < 1e-12);
-    enforce(realPlan.rfftInto(x, bins));
-    enforce(realPlan.irfftInto(bins, back));
-    enforce(!realPlan.irfftInto(bins, back, null));
+    enforce(realPlan.tryRfftInto(x, bins) == FftStatus.success);
+    enforce(realPlan.tryIrfftInto(bins, back) == FftStatus.success);
+    enforce(realPlan.tryIrfftInto(bins, back, null) == FftStatus.insufficientWorkspace);
+    static assert(FftStatus.sizeof == 1);
+    static assert(FftStatus.init == FftStatus.uninitialized);
+    static assert(__traits(compiles, { if (tryRfftInto(x, bins, null) == FftStatus.success) {} }));
+    static assert(!__traits(compiles, { if (tryRfftInto(x, bins, null)) {} }));
+    static assert(!__traits(compiles, { if (!realPlan.tryIrfftInto(bins, back, null)) {} }));
     foreach (i, v; x) enforce(abs(back[i] - v) < 1e-12);
 
     auto old = outBins;
     Sample[fftWorkspaceLength!double(7)] combined;
-    enforce(!fftInto(z, outBins, combined[1 .. $]));
-    enforce(!ifftInto(z, outBins, combined[0 .. 1]));
+    enforce(tryFftInto(z, outBins, combined[1 .. $]) == FftStatus.insufficientWorkspace);
+    enforce(tryIfftInto(z, outBins, combined[0 .. 1]) == FftStatus.insufficientWorkspace);
     enforce(outBins == old);
-    enforce(fftInto(z, outBins, combined));
+    enforce(tryFftInto(z, outBins, combined) == FftStatus.success);
     enforce(outBins[] == full);
-    enforce(ifftInto(outBins, outBins));
+    enforce(tryIfftInto(outBins, outBins) == FftStatus.success);
     foreach (i, v; z) enforce(abs(v - outBins[i]) < 1e-12);
     auto saved = bins.dup;
-    enforce(!rfftInto(x, bins, combined[0 .. 2]));
-    enforce(!rfftInto(x, bins[1 .. $]));
+    enforce(tryRfftInto(x, bins, combined[0 .. 2]) == FftStatus.insufficientWorkspace);
+    enforce(tryRfftInto(x, bins[1 .. $]) == FftStatus.lengthMismatch);
     enforce(bins == saved);
-    enforce(!irfftInto(bins, back, combined[0 .. 2]));
-    enforce(rfftInto(x, bins));
-    enforce(irfftInto(bins, back));
+    enforce(tryIrfftInto(bins, back, combined[0 .. 2]) == FftStatus.insufficientWorkspace);
+    enforce(tryRfftInto(x, bins) == FftStatus.success);
+    enforce(tryIrfftInto(bins, back) == FftStatus.success);
     foreach (i, v; x) enforce(abs(v - back[i]) < 1e-12);
     Sample[8] overlapping;
     overlapping[] = Sample(1, 0);
-    enforce(!fftInto(overlapping[0 .. 7], overlapping[1 .. 8], combined));
-    enforce(!complexPlan.fftInto(overlapping[0 .. 7], overlapping[1 .. 8], work));
+    enforce(tryFftInto(overlapping[0 .. 7], overlapping[1 .. 8], combined) == FftStatus.overlap);
+    enforce(complexPlan.tryFftInto(overlapping[0 .. 7], overlapping[1 .. 8], work) == FftStatus.overlap);
     foreach (v; overlapping) enforce(v == Sample(1, 0));
     enforce(!FftComplexPlan!double.init.hasUnordered);
     enforce(!complexPlan.hasUnordered);
     enforce(!complexPlan.ifftUnordered(z));
     auto eight = FftComplexPlan!double(8);
-    enforce(collectException(eight.fft(z)) !is null);
-    enforce(collectException(eight.ifft(full)) !is null);
+    enforce(throwsException(eight.fft(z)));
+    enforce(throwsException(eight.ifft(full)));
     auto realEight = FftRealPlan!double(8);
-    enforce(collectException(realEight.rfft(x)) !is null);
+    enforce(throwsException(realEight.rfft(x)));
     Sample[5] five;
     five[] = Sample(0, 0);
-    enforce(collectException(realEight.irfft!9(five)) !is null);
-    enforce(collectException(eight.irfft!9(five)) !is null);
+    enforce(throwsException(realEight.irfft!9(five)));
+    enforce(throwsException(eight.irfft!9(five)));
     enforce(realEight.irfft(five).length == 8);
     enforce(eight.hasUnordered);
     enforce(!eight.fftUnordered(z));
     enforce(eight.fftUnordered(overlapping));
     enforce(eight.ifftUnordered(overlapping));
     foreach (v; overlapping) enforce(v == Sample(1, 0));
+    checkSpecifications();
+    checkThrowing();
+}
+
+// Compare the throwing and status APIs with contracts disabled.
+private void checkThrowing() @safe
+{
+    double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
+    Sample[5] bins;
+    bins[] = Sample(17, 1);
+    const saved = bins;
+    auto plan = FftRealPlan!double(8);
+    auto invalid = FftRealPlan!double.init;
+    auto spec = plan.spec;
+    Sample[4] tables;
+    enforce(spec.initialize(tables));
+    void verify(FftStatus expected, FftStatus actual, FftStatus error)
+    {
+        enforce(actual == expected);
+        enforce(error == actual);
+        enforce(bins == saved);
+    }
+    verify(FftStatus.unsupportedLength, tryRfftInto(x[0 .. 0], bins),
+        failureOf(rfftInto(x[0 .. 0], bins)));
+    verify(FftStatus.invalidPlan, invalid.tryRfftInto(x, bins, null),
+        failureOf(invalid.rfftInto(x, bins, null)));
+    verify(FftStatus.lengthMismatch, plan.tryRfftInto(x[1 .. $], bins),
+        failureOf(plan.rfftInto(x[1 .. $], bins)));
+    verify(FftStatus.insufficientWorkspace, tryRfftInto(x, bins, null),
+        failureOf(rfftInto(x, bins, null)));
+    verify(FftStatus.insufficientTables, spec.tryRfftInto(tables[1 .. $], x, bins, null),
+        failureOf(spec.rfftInto(tables[1 .. $], x, bins, null)));
+    verify(FftStatus.overlap, spec.tryRfftInto(bins, x, bins, null),
+        failureOf(spec.rfftInto(bins, x, bins, null)));
+
+    spec.rfftInto(tables, x, bins, null);
+    enforce(bins[0] == Sample(36, 0));
+    double[8] back;
+    Sample[4] work;
+    spec.irfftInto(tables, bins, back, work);
+    foreach (i, v; x) enforce(abs(v - back[i]) < 1e-12);
+    rfftInto(x, bins);
+    plan.irfftInto(bins, back);
+    foreach (i, v; x) enforce(abs(v - back[i]) < 1e-12);
+
+    auto cp = FftComplexPlan!double(8);
+    auto cs = cp.spec;
+    Sample[8] data, full, realWork;
+    foreach (i, v; x) data[i] = Sample(v, -v);
+    enforce(cs.initialize(tables));
+    cs.fftInto(tables, data, full, null);
+    cs.ifftInto(tables, full, full, null);
+    foreach (i, v; data) enforce(abs(v - full[i]) < 1e-12);
+    cs.rfftInto(tables, x, bins, realWork);
+    cs.irfftInto(tables, bins, back, realWork);
+    foreach (i, v; x) enforce(abs(v - back[i]) < 1e-12);
+    Sample[fftWorkspaceLength!double(8)] workspace;
+    fftInto(data, full, workspace);
+    ifftInto(full, full, workspace);
+    cp.fftInto(full, full);
+    cp.ifftInto(full, full);
+    foreach (i, v; data) enforce(abs(v - full[i]) < 1e-12);
+    enforce(failureOf(fftInto(data, full, null)) == FftStatus.insufficientWorkspace);
+    enforce(failureOf(ifftInto(data, full, null)) == FftStatus.insufficientWorkspace);
+    enforce(failureOf(irfftInto(bins, back, null)) == FftStatus.insufficientWorkspace);
+}
+
+private void checkSpecifications() @safe
+{
+    enum c = FftComplexPlan!double.requirements(7);
+    enum r = FftRealPlan!double.requirements(7);
+    Sample[c.tableLength] tables;
+    Sample[c.realScratchLength] work;
+    Sample[7] input, output;
+    Sample[4] bins;
+    double[7] signal = [1, 2, 3, 4, 5, 6, 7];
+    foreach (i, v; signal) input[i] = Sample(v, -v);
+    const saved = input;
+    tables[] = Sample(12, 1);
+    output[] = Sample(3, 2);
+    work[] = Sample(2, 1);
+    enforce(!FftComplexSpec!double.init.initialize(tables));
+    enforce(!FftRealSpec!double.init.initialize(tables));
+    enforce(!c.initialize(tables[1 .. $]));
+    enforce(!r.initialize(tables[1 .. $]));
+    foreach (v; tables) enforce(v == Sample(12, 1));
+    enforce(c.initialize(tables));
+    auto coefficients = tables;
+    enforce(c.tryFftInto(tables[1 .. $], input, output, work) == FftStatus.insufficientTables);
+    enforce(c.tryFftInto(tables, tables, output, work) == FftStatus.overlap);
+    enforce(c.tryIfftInto(tables, input, tables, work) == FftStatus.overlap);
+    enforce(c.tryFftInto(tables, input, output, tables) == FftStatus.overlap);
+    enforce(c.tryIfftInto(tables, input, output, null) == FftStatus.insufficientWorkspace);
+    enforce(c.tryFftInto(tables, work[0 .. 7], work[1 .. 8], output) == FftStatus.overlap);
+    enforce(c.tryRfftInto(tables, signal, bins, work[1 .. $]) == FftStatus.insufficientWorkspace);
+    enforce(c.tryIrfftInto(tables, tables[0 .. 4], signal, work) == FftStatus.overlap);
+    enforce(tables == coefficients && input == saved);
+    foreach (v; output) enforce(v == Sample(3, 2));
+    foreach (v; work) enforce(v == Sample(2, 1));
+    enforce(c.tryFftInto(tables, input, output, work) == FftStatus.success);
+    enforce(input == saved && output == fft(input));
+    enforce(c.tryIfftInto(tables, output, output, work) == FftStatus.success);
+    foreach (i, v; output) enforce(abs(v - saved[i]) < 1e-12);
+    enforce(c.tryRfftInto(tables, signal, bins, work) == FftStatus.success);
+    enforce(c.tryIrfftInto(tables, bins, signal, work) == FftStatus.success);
+    enforce(tables == coefficients);
+    enforce(r.initialize(tables));
+    coefficients = tables;
+    enforce(r.tryRfftInto(tables, signal, tables[0 .. 4], work) == FftStatus.overlap);
+    enforce(r.tryIrfftInto(tables[1 .. $], bins, signal, work) == FftStatus.insufficientTables);
+    enforce(r.tryIrfftInto(tables, bins, signal, work[1 .. $]) == FftStatus.insufficientWorkspace);
+    enforce(r.tryRfftInto(tables, signal, bins, work) == FftStatus.success);
+    enforce(r.tryIrfftInto(tables, bins, signal, work) == FftStatus.success);
+    foreach (i, v; signal) enforce(abs(v - saved[i].re) < 1e-12);
+    enforce(tables == coefficients);
 }

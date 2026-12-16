@@ -94,14 +94,14 @@ private void exercise(T)(ref const FftComplexPlan!T plan, ref const FftRealPlan!
     scope Complex!T[] a, scope Complex!T[] b, scope T[] x)
     @safe pure nothrow @nogc
 {
-    assert(plan.fftInto(a, a, null));
-    assert(plan.ifftInto(a, a, null));
-    assert(plan.fftInto(a, b, null));
-    assert(plan.ifftInto(b, a, null));
+    assert(plan.tryFftInto(a, a, null) == FftStatus.success);
+    assert(plan.tryIfftInto(a, a, null) == FftStatus.success);
+    assert(plan.tryFftInto(a, b, null) == FftStatus.success);
+    assert(plan.tryIfftInto(b, a, null) == FftStatus.success);
     assert(plan.fftUnordered(a));
     assert(plan.ifftUnordered(a));
-    assert(rp.rfftInto(x, a[0 .. rp.bins], null));
-    assert(rp.irfftInto(a[0 .. rp.bins], x, b));
+    assert(rp.tryRfftInto(x, a[0 .. rp.bins], null) == FftStatus.success);
+    assert(rp.tryIrfftInto(a[0 .. rp.bins], x, b) == FftStatus.success);
 }
 
 private void validate(T)() @safe
@@ -140,21 +140,21 @@ private void validate(T)() @safe
             }
             auto original = a.dup;
             auto copy = plan;
-            assert(copy.fftInto(a, b, null));
+            assert(copy.tryFftInto(a, b, null) == FftStatus.success);
             assert(a == original);
-            assert(plan.fftInto(a, a, null));
+            assert(plan.tryFftInto(a, a, null) == FftStatus.success);
             assert(a == b && b == fft(original));
             auto inv = ifft(original);
             auto y = rfft(x);
             assert(y[0].im == 0 && y[$-1].im == 0);
             auto full = new Z[n];
             foreach (i, v; x) full[i] = Z(v, 0);
-            assert(plan.fftInto(full, full, null));
+            assert(plan.tryFftInto(full, full, null) == FftStatus.success);
             auto saved = y.dup;
             auto restored = new T[n];
-            assert(rp.irfftInto(y, restored, scratch));
+            assert(rp.tryIrfftInto(y, restored, scratch) == FftStatus.success);
             assert(y == saved && restored == irfft(y, n));
-            assert(plan.ifftInto(a, a, null));
+            assert(plan.tryIfftInto(a, a, null) == FftStatus.success);
             real scale = 0;
             foreach (v; original) scale = max(scale, abs(real(v.re)), abs(real(v.im)));
             if (scale == 0) scale = 1;
@@ -219,11 +219,11 @@ private enum Kind { random, tone, constant, alternating, sparse, large, small }
     double[4] x;
     version (assert)
     {
-        assert(!p.fftInto(b[], b[], null));
-        assert(!p.ifftInto(b[0 .. 4], b[1 .. 5], null));
-        assert(!r.rfftInto(x[], b[], null));
-        assert(!r.irfftInto(b[0 .. 3], x[], b[3 .. 4]));
-        assert(!r.irfftInto(b[0 .. 3], x[], b[1 .. 3]));
+        assert(p.tryFftInto(b[], b[], null) != FftStatus.success);
+        assert(p.tryIfftInto(b[0 .. 4], b[1 .. 5], null) != FftStatus.success);
+        assert(r.tryRfftInto(x[], b[], null) != FftStatus.success);
+        assert(r.tryIrfftInto(b[0 .. 3], x[], b[3 .. 4]) != FftStatus.success);
+        assert(r.tryIrfftInto(b[0 .. 3], x[], b[1 .. 3]) != FftStatus.success);
     }
 }
 
@@ -260,11 +260,11 @@ private enum Kind { random, tone, constant, alternating, sparse, large, small }
     Sample[8] x;
     x[] = Sample(0, 0);
     x[1] = Sample(1, 0);
-    assert(copy.fftInto(x[], x[], null));
-    assert(copy.ifftInto(x[], x[], null));
+    assert(copy.tryFftInto(x[], x[], null) == FftStatus.success);
+    assert(copy.tryIfftInto(x[], x[], null) == FftStatus.success);
     assert(abs(x[1].re - 1) < 1e-14);
     assert(copy.length == 8 && moved.length == 4);
-    assert(moved.fftInto(x[0 .. 4], x[0 .. 4], null));
+    assert(moved.tryFftInto(x[0 .. 4], x[0 .. 4], null) == FftStatus.success);
     assert(abs(x[1].im + 1) < 1e-14);
 
     auto rp = FftRealPlan!double(8);
@@ -272,9 +272,9 @@ private enum Kind { random, tone, constant, alternating, sparse, large, small }
     rp = FftRealPlan!double(1);
     double[8] a = [1, -1, 1, -1, 1, -1, 1, -1];
     Sample[5] bins;
-    assert(other.rfftInto(a[], bins[], null));
+    assert(other.tryRfftInto(a[], bins[], null) == FftStatus.success);
     assert(bins[4] == Sample(8, 0));
-    assert(other.irfftInto(bins[], a[], x[]));
+    assert(other.tryIrfftInto(bins[], a[], x[]) == FftStatus.success);
     assert(a[1] == -1 && rp.bins == 1);
 }
 
@@ -315,24 +315,24 @@ private void generalCases(T)() @safe
             auto forward = fft(input);
             auto backward = ifft(input);
             assert(input == saved);
-            assert(copy.fftInto(input, input, scratch));
+            assert(copy.tryFftInto(input, input, scratch) == FftStatus.success);
             assert(input == forward);
-            assert(plan.ifftInto(input, input, scratch));
+            assert(plan.tryIfftInto(input, input, scratch) == FftStatus.success);
             auto realInput = samples.dup;
-            assert(plan.rfftInto(samples, bins, scratch));
+            assert(plan.tryRfftInto(samples, bins, scratch) == FftStatus.success);
             assert(samples == realInput);
             // Compare packed execution with a full-length complex transform.
             auto packed = new Z[realPlan.bins];
-            assert(realPlan.rfftInto(samples, packed, scratch[0 .. realPlan.forwardScratchLength]));
+            assert(realPlan.tryRfftInto(samples, packed, scratch[0 .. realPlan.forwardScratchLength]) == FftStatus.success);
             assert(samples == realInput && packed == rfft(samples));
             foreach (k, z; bins) assert(abs(z - packed[k]) <= tol * n);
             assert(bins[0].im == 0);
             if (n % 2 == 0) assert(bins[$-1].im == 0);
             auto originalBins = bins.dup;
-            assert(copy.irfftInto(bins, restored, scratch));
+            assert(copy.tryIrfftInto(bins, restored, scratch) == FftStatus.success);
             assert(bins == originalBins);
             auto unpacked = new T[n];
-            assert(realPlan.irfftInto(bins, unpacked, scratch[0 .. realPlan.scratchLength]));
+            assert(realPlan.tryIrfftInto(bins, unpacked, scratch[0 .. realPlan.scratchLength]) == FftStatus.success);
             assert(bins == originalBins && unpacked == irfft(bins, n));
             foreach (i, v; restored) assert(abs(v - unpacked[i]) <= tol);
             foreach (k; 0 .. n)
@@ -409,10 +409,10 @@ private void generalCases(T)() @safe
             x[0] = Z(1, 2);
             x[$-1] = Z(-3, 1);
             auto saved = x.dup;
-            assert(plan.fftInto(x, x, scratch[0 .. $-1]));
+            assert(plan.tryFftInto(x, x, scratch[0 .. $-1]) == FftStatus.success);
             foreach (k; [0, 1, n/2, n-2, n-1])
                 assert(abs(Wide(x[k].re, x[k].im) - direct(saved, k, false)) < 128*T.epsilon);
-            assert(plan.ifftInto(x, x, scratch));
+            assert(plan.tryIfftInto(x, x, scratch) == FftStatus.success);
             foreach (i, z; x) assert(abs(z - saved[i]) < 128*T.epsilon);
             assert(scratch[$-1] == Z(2, 3));
         }
@@ -453,10 +453,10 @@ private void generalCases(T)() @safe
         auto plan = FftComplexPlan!double(7);
         Sample[23] x;
         double[7] y;
-        assert(!plan.fftInto(x[0 .. 7], x[0 .. 7], x[7 .. 6 + plan.scratchLength]));
-        assert(!plan.ifftInto(x[0 .. 7], x[0 .. 7], x[6 .. 22]));
-        assert(!plan.rfftInto(y[], x[0 .. 4], x[]));
-        assert(!plan.irfftInto(x[0 .. 4], y[], x[4 .. 3 + plan.realScratchLength]));
+        assert(plan.tryFftInto(x[0 .. 7], x[0 .. 7], x[7 .. 6 + plan.scratchLength]) != FftStatus.success);
+        assert(plan.tryIfftInto(x[0 .. 7], x[0 .. 7], x[6 .. 22]) != FftStatus.success);
+        assert(plan.tryRfftInto(y[], x[0 .. 4], x[]) != FftStatus.success);
+        assert(plan.tryIrfftInto(x[0 .. 4], y[], x[4 .. 3 + plan.realScratchLength]) != FftStatus.success);
     }
 }
 
@@ -484,7 +484,7 @@ private void generalCases(T)() @safe
         auto work = new Sample[p.scratchLength + 1];
         work[$-1] = Sample(11, 7);
         auto y = new double[n];
-        assert(copy.irfftInto(full[0 .. p.bins], y, work));
+        assert(copy.tryIrfftInto(full[0 .. p.bins], y, work) == FftStatus.success);
         assert(work[$-1] == Sample(11, 7));
         full[0].im = full[n/2].im = 0;
         foreach (i; p.bins .. n) full[i] = conj(full[n-i]);
@@ -525,10 +525,10 @@ private void generalCases(T)() @safe
         double[14] x;
         Sample[8] bins;
         Sample[23] scratch;
-        assert(!p.rfftInto(x[], bins[], scratch[0 .. p.forwardScratchLength-1]));
-        assert(!p.irfftInto(bins[], x[], scratch[0 .. p.scratchLength-1]));
-        assert(!p.rfftInto(x[], scratch[0 .. 8], scratch[]));
-        assert(!p.irfftInto(scratch[0 .. 8], x[], scratch[]));
+        assert(p.tryRfftInto(x[], bins[], scratch[0 .. p.forwardScratchLength-1]) != FftStatus.success);
+        assert(p.tryIrfftInto(bins[], x[], scratch[0 .. p.scratchLength-1]) != FftStatus.success);
+        assert(p.tryRfftInto(x[], scratch[0 .. 8], scratch[]) != FftStatus.success);
+        assert(p.tryIrfftInto(scratch[0 .. 8], x[], scratch[]) != FftStatus.success);
     }
 }
 
@@ -539,7 +539,7 @@ private void generalCases(T)() @safe
         enum layout = FftRealPlan!double.requirements(2);
         double[2] samples = [1, 2];
         Sample[2] bins;
-        layout.forward(null, samples[], bins[]);
+        assert(layout.tryRfftInto(null, samples[], bins[], null) == FftStatus.success);
         return bins[0].re;
     }
     static assert(dc() == 3);
@@ -550,8 +550,6 @@ private void generalCases(T)() @safe
 {
     version (assert)
     {
-        import core.exception : AssertError;
-        import std.exception : assertThrown;
         import std.meta : AliasSeq;
         static foreach (T; AliasSeq!(float, double))
         {{
@@ -562,31 +560,31 @@ private void generalCases(T)() @safe
             auto samples = cast(T[]) storage[4 .. 8];
             auto bins = storage[8 .. 13];
             auto work = storage[13 .. 21];
-            layout.initialize(tables);
+            assert(layout.initialize(tables));
             auto saved = tables.dup;
             samples[] = 0;
             samples[0] = 1;
-            layout.forward(tables, samples, bins);
-            layout.inverse(tables, bins, samples, work);
+            assert(layout.tryRfftInto(tables, samples, bins, null) == FftStatus.success);
+            assert(layout.tryIrfftInto(tables, bins, samples, work) == FftStatus.success);
             assert(samples[0] == 1);
 
             auto scalars = cast(T[]) storage[];
             auto touchesTable = scalars[7 .. 15];
             auto touchesBins = scalars[9 .. 17];
             auto touchesWork = scalars[26 .. 34];
-            assertThrown!AssertError(layout.forward(tables, touchesTable, bins));
-            assertThrown!AssertError(layout.inverse(tables, bins, touchesTable, work));
+            assert(layout.tryRfftInto(tables, touchesTable, bins, null) != FftStatus.success);
+            assert(layout.tryIrfftInto(tables, bins, touchesTable, work) != FftStatus.success);
             assert(tables == saved);
 
             auto packed = FftRealPlan!T(8);
-            assert(!packed.rfftInto(touchesBins, bins, null));
-            assert(!packed.irfftInto(bins, touchesWork, work));
+            assert(packed.tryRfftInto(touchesBins, bins, null) != FftStatus.success);
+            assert(packed.tryIrfftInto(bins, touchesWork, work) != FftStatus.success);
             auto realPlan = FftRealPlan!T(8);
-            assert(!realPlan.rfftInto(touchesWork, bins, work));
-            assert(!realPlan.irfftInto(bins, touchesBins, work));
+            assert(realPlan.tryRfftInto(touchesWork, bins, work) != FftStatus.success);
+            assert(realPlan.tryIrfftInto(bins, touchesBins, work) != FftStatus.success);
             auto general = FftComplexPlan!T(8);
-            assert(!general.rfftInto(touchesWork, bins, work));
-            assert(!general.irfftInto(bins, touchesBins, work));
+            assert(general.tryRfftInto(touchesWork, bins, work) != FftStatus.success);
+            assert(general.tryIrfftInto(bins, touchesBins, work) != FftStatus.success);
         }}
     }
 }
@@ -646,8 +644,8 @@ private void checkLayouts(T)() @safe
 
         auto ct = new Z[c.tableLength + 1], rt = new Z[r.tableLength + 1];
         ct[$-1] = rt[$-1] = Z(11, 7);
-        c.initialize(ct);
-        r.initialize(rt);
+        assert(c.initialize(ct));
+        assert(r.initialize(rt));
         assert(ct[$-1] == Z(11, 7) && rt[$-1] == Z(11, 7));
         auto originalC = ct.dup, originalR = rt.dup;
         auto work = new Z[max(c.scratchLength, r.scratchLength)];
@@ -660,13 +658,13 @@ private void checkLayouts(T)() @safe
                 z = Z(y[i], T(i % 3));
             }
             auto expected = fft(x);
-            c.forward(ct[0 .. $-1], x, work[0 .. c.forwardScratchLength]);
+            assert(c.tryFftInto(ct[0 .. $-1], x, x, work[0 .. c.forwardScratchLength]) == FftStatus.success);
             assert(x == expected);
-            c.inverse(ct, x, work[0 .. c.scratchLength]);
+            assert(c.tryIfftInto(ct, x, x, work[0 .. c.scratchLength]) == FftStatus.success);
             assert(x == ifft(expected));
-            r.forward(rt[0 .. $-1], y, bins, work[0 .. r.forwardScratchLength]);
+            assert(r.tryRfftInto(rt[0 .. $-1], y, bins, work[0 .. r.forwardScratchLength]) == FftStatus.success);
             assert(bins == rfft(y));
-            r.inverse(rt, bins, y, work[0 .. r.scratchLength]);
+            assert(r.tryIrfftInto(rt, bins, y, work[0 .. r.scratchLength]) == FftStatus.success);
             assert(y == irfft(bins, n));
         }
         assert(ct == originalC && rt == originalR);
@@ -694,24 +692,26 @@ private void checkAllocations(T)()
         auto x = new Z[n], y = new T[n], bins = new Z[r.bins];
         auto work = new Z[max(cp.realScratchLength, rp.scratchLength)];
         const before = GC.allocatedInCurrentThread;
-        c.initialize(ct);
-        r.initialize(rt);
+        assert(c.initialize(ct));
+        assert(r.initialize(rt));
         foreach (pass; 0 .. 3)
         {
             x[] = Z(0, 0);
             y[] = 0;
             x[pass % n] = Z(1, 0);
             y[pass % n] = 1;
-            assert(cp.fftInto(x, x, work));
-            assert(cp.ifftInto(x, x, work));
-            assert(cp.rfftInto(y, bins, work));
-            assert(cp.irfftInto(bins, y, work));
-            assert(rp.rfftInto(y, bins, work));
-            assert(rp.irfftInto(bins, y, work));
-            c.forward(ct, x, work);
-            c.inverse(ct, x, work);
-            r.forward(rt, y, bins, work);
-            r.inverse(rt, bins, y, work);
+            assert(cp.tryFftInto(x, x, work) == FftStatus.success);
+            assert(cp.tryIfftInto(x, x, work) == FftStatus.success);
+            assert(cp.tryRfftInto(y, bins, work) == FftStatus.success);
+            assert(cp.tryIrfftInto(bins, y, work) == FftStatus.success);
+            assert(rp.tryRfftInto(y, bins, work) == FftStatus.success);
+            assert(rp.tryIrfftInto(bins, y, work) == FftStatus.success);
+            assert(c.tryFftInto(ct, x, x, work) == FftStatus.success);
+            assert(c.tryIfftInto(ct, x, x, work) == FftStatus.success);
+            assert(c.tryRfftInto(ct, y, bins, work) == FftStatus.success);
+            assert(c.tryIrfftInto(ct, bins, y, work) == FftStatus.success);
+            assert(r.tryRfftInto(rt, y, bins, work) == FftStatus.success);
+            assert(r.tryIrfftInto(rt, bins, y, work) == FftStatus.success);
             assert(abs(x[pass % n].re - 1) < 100 * T.epsilon);
             assert(abs(y[pass % n] - 1) < 100 * T.epsilon);
         }
@@ -739,23 +739,21 @@ private void checkAllocations(T)()
 {
     version (assert)
     {
-        import core.exception : AssertError;
-        import std.exception : assertThrown;
         auto c = FftComplexPlan!double.requirements(11);
         auto r = FftRealPlan!double.requirements(22);
         Sample[52] tables;
         Sample[35] work;
         Sample[12] bins;
         double[22] x;
-        assertThrown!AssertError(c.initialize(tables[0 .. 46]));
-        assertThrown!AssertError(r.initialize(tables[0 .. 51]));
-        c.initialize(tables[]);
-        assertThrown!AssertError(c.forward(tables[], tables[0 .. 11], work[]));
-        assertThrown!AssertError(c.inverse(tables[], bins[0 .. 11], tables[0 .. 24]));
-        r.initialize(tables[]);
-        assertThrown!AssertError(r.forward(tables[0 .. 51], x[], bins[], work[]));
-        assertThrown!AssertError(r.inverse(tables[], bins[], x[], work[0 .. 34]));
-        assertThrown!AssertError(r.forward(tables[], x[], tables[0 .. 12], work[]));
+        assert(!c.initialize(tables[0 .. 46]));
+        assert(!r.initialize(tables[0 .. 51]));
+        assert(c.initialize(tables[]));
+        assert(c.tryFftInto(tables[], tables[0 .. 11], tables[0 .. 11], work[]) != FftStatus.success);
+        assert(c.tryIfftInto(tables[], bins[0 .. 11], bins[0 .. 11], tables[0 .. 24]) != FftStatus.success);
+        assert(r.initialize(tables[]));
+        assert(r.tryRfftInto(tables[0 .. 51], x[], bins[], work[]) != FftStatus.success);
+        assert(r.tryIrfftInto(tables[], bins[], x[], work[0 .. 34]) != FftStatus.success);
+        assert(r.tryRfftInto(tables[], x[], tables[0 .. 12], work[]) != FftStatus.success);
     }
 }
 
@@ -771,10 +769,10 @@ private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
     z[n-1] = Z(1, -1);
     x[] = 0;
     x[n-1] = 1;
-    assert(fftInto(z, spectrum, cw));
-    assert(ifftInto(spectrum, spectrum, cw));
-    assert(rfftInto(x, bins, rw[0 .. rfftWorkspaceLength!T(n)]));
-    assert(irfftInto(bins, back, rw));
+    assert(tryFftInto(z, spectrum, cw) == FftStatus.success);
+    assert(tryIfftInto(spectrum, spectrum, cw) == FftStatus.success);
+    assert(tryRfftInto(x, bins, rw[0 .. rfftWorkspaceLength!T(n)]) == FftStatus.success);
+    assert(tryIrfftInto(bins, back, rw) == FftStatus.success);
     foreach (i; 0 .. n)
     {
         assert(abs(spectrum[i] - z[i]) < 100 * T.epsilon);
@@ -791,8 +789,10 @@ private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
     }
     Sample[1] z = [Sample(1, 0)];
     double[1] x = [1];
-    assert(fftInto(z, z, null) && ifftInto(z, z, null));
-    assert(rfftInto(x, z, null) && irfftInto(z, x, null));
+    assert(tryFftInto(z, z, null) == FftStatus.success);
+    assert(tryIfftInto(z, z, null) == FftStatus.success);
+    assert(tryRfftInto(x, z, null) == FftStatus.success);
+    assert(tryIrfftInto(z, x, null) == FftStatus.success);
     static assert(fftWorkspaceLength!double(0) == size_t.max);
     static assert(rfftWorkspaceLength!float(size_t.max) == size_t.max);
     static assert(irfftWorkspaceLength!double(22) == 87);

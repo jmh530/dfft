@@ -8,7 +8,7 @@ void main() @safe
     auto scratch = new Sample[plan.realScratchLength];
     auto bins = new Sample[plan.realBins];
     double[7] restored;
-    if (!plan.rfftInto(x[], bins, scratch)) assert(0, "Invalid FFT buffers");
-    if (!plan.irfftInto(bins, restored[], scratch)) assert(0, "Invalid FFT buffers");
+    if (plan.tryRfftInto(x[], bins, scratch) != FftStatus.success) assert(0, "Invalid FFT buffers");
+    if (plan.tryIrfftInto(bins, restored[], scratch) != FftStatus.success) assert(0, "Invalid FFT buffers");
     foreach (i, v; restored) assert(abs(v - x[i]) < 1e-12);
 }

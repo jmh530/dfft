@@ -6,22 +6,23 @@ import std.experimental.allocator.building_blocks.region : InSituRegion;
 import std.experimental.allocator.mallocator : Mallocator;
 import std.math : abs;
 
-private void transform(FftComplexSpec!double layout, scope Sample[] tables,
+private bool transform(FftComplexSpec!double layout, scope Sample[] tables,
     scope Sample[] buffer, scope Sample[] scratch) @safe pure nothrow @nogc
 {
-    layout.initialize(tables);
+    if (!layout.initialize(tables)) return false;
     foreach (shift; 0 .. 3)
     {
         buffer[] = Sample(0, 0);
         buffer[shift % buffer.length] = Sample(1, 0);
-        layout.forward(tables, buffer, scratch);
-        layout.inverse(tables, buffer, scratch);
+        if (layout.tryFftInto(tables, buffer, buffer, scratch) != FftStatus.success) return false;
+        if (layout.tryIfftInto(tables, buffer, buffer, scratch) != FftStatus.success) return false;
         foreach (i, z; buffer)
         {
             assert(abs(z.re - (i == shift % buffer.length)) < 1e-12);
             assert(abs(z.im) < 1e-12);
         }
     }
+    return true;
 }
 
 // Release in reverse order so a stack allocator can reclaim each slice.
@@ -36,8 +37,7 @@ private bool withAllocator(A)(ref A alloc, FftComplexSpec!double layout) @system
     auto scratch = alloc.makeArray!Sample(layout.scratchLength);
     if (scratch.length != layout.scratchLength) return false;
     scope(exit) alloc.dispose(scratch);
-    transform(layout, tables, buffer, scratch);
-    return true;
+    return transform(layout, tables, buffer, scratch);
 }
 
 // A combined allocation needs its own size check, even when each slice fits.
@@ -51,8 +51,7 @@ private bool withMalloc(FftComplexSpec!double layout) @system nothrow @nogc
     auto p = cast(Sample*) malloc(count * Sample.sizeof);
     if (!p) return false;
     scope(exit) free(p);
-    transform(layout, p[0 .. layout.tableLength], p[layout.tableLength .. end], p[end .. count]);
-    return true;
+    return transform(layout, p[0 .. layout.tableLength], p[layout.tableLength .. end], p[end .. count]);
 }
 
 int main() @system @nogc

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Destination transforms now return `void` and throw `FftException` on invalid buffers. To handle failures without exceptions, replace boolean checks with an explicit comparison such as `plan.tryRfftInto(x, bins, work) == FftStatus.success`. The exception's `status` carries the same failure code.
+- Specifications now check `initialize` and return a boolean. Replace `forward` and `inverse` with `fftInto` and `ifftInto` for complex samples or `rfftInto` and `irfftInto` for real samples. Pass tables first, then input, output and explicit scratch. Each operation also has a `try` variant.
 - All prepared plans expose `spec` and `forwardScratchLength`. Complex plans with custom table owners also expose `hasUnordered`, `fftUnordered` and `ifftUnordered`.
 - All four `dfft_mir` RC transforms now return `RCArray`, including prepared calls with Mir slice inputs. Use `bins.asSlice` for a Mir vector that shares ownership. Only use `bins[]` while an owner remains alive. The native module still builds with Phobos alone.
 - Accept contiguous Mir vectors and `RCArray` directly in one-off and prepared transforms when both modules are imported. The `Into` functions also accept Mir destinations and workspace.

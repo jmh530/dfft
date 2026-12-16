@@ -13,15 +13,15 @@ void main() @safe
 
     auto plan = FftRealPlan!double(samples.length);
     auto scratch = new Sample[plan.scratchLength];
-    if (!plan.rfftInto(samples[], spectrum, null)) assert(0, "Invalid FFT buffers");
-    if (!plan.irfftInto(spectrum, restored, scratch)) assert(0, "Invalid FFT buffers");
+    plan.rfftInto(samples[], spectrum, null);
+    plan.irfftInto(spectrum, restored, scratch);
 
     immutable complexPlan = FftComplexPlan!float(4);
     Complex!float[4] x, y;
     x[] = Complex!float(1, 0);
-    if (!complexPlan.fftInto(x[], y[], null)) assert(0, "Invalid FFT buffers");
+    complexPlan.fftInto(x[], y[], null);
     assert(y[0] == Complex!float(4, 0));
-    if (!complexPlan.ifftInto(y[], y[], null)) assert(0, "Invalid FFT buffers");
+    complexPlan.ifftInto(y[], y[], null);
     assert(x == y);
     assert(ifft(fft(x[])) == x[]);
 }

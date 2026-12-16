@@ -22,24 +22,24 @@ private bool run(size_t n) @system nothrow @nogc
     if (!scratch && layout.scratchLength) return false;
     scope(exit) free(scratch);
 
-    process(layout, samples[0 .. n], bins[0 .. layout.bins],
+    return process(layout, samples[0 .. n], bins[0 .. layout.bins],
         tables[0 .. layout.tableLength], scratch[0 .. layout.scratchLength]);
-    return true;
 }
 
-private void process(FftRealSpec!double layout, scope double[] samples,
+private bool process(FftRealSpec!double layout, scope double[] samples,
     scope Sample[] bins, scope Sample[] tables, scope Sample[] scratch)
     @safe pure nothrow @nogc
 {
-    layout.initialize(tables);
+    if (!layout.initialize(tables)) return false;
     foreach (shift; 0 .. samples.length)
     {
         samples[] = 0;
         samples[shift] = 1;
-        layout.forward(tables, samples, bins, scratch);
-        layout.inverse(tables, bins, samples, scratch);
+        if (layout.tryRfftInto(tables, samples, bins, scratch) != FftStatus.success) return false;
+        if (layout.tryIrfftInto(tables, bins, samples, scratch) != FftStatus.success) return false;
         foreach (i, v; samples) assert(abs(v - (i == shift)) < 1e-12);
     }
+    return true;
 }
 
 int main() @system nothrow @nogc

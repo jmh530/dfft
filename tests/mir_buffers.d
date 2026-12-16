@@ -39,8 +39,19 @@ private void check(T, size_t n)() @safe
     auto samples = ifft(spectrum);
     assert(samples == plan.ifft(spectrum));
     foreach (i; 0 .. n) assert(abs(samples[i] - data[i]) < 100 * T.epsilon);
-    assert(realPlan.rfftInto(x, half));
-    assert(irfftInto(half, x));
+    assert(realPlan.tryRfftInto(x, half) == FftStatus.success);
+    assert(tryIrfftInto(half, x) == FftStatus.success);
+    realPlan.rfftInto(x, half);
+    irfftInto(half, x);
+    auto shortOutput = RCArray!Z(1);
+    const failure = realPlan.tryRfftInto(x, shortOutput);
+    assert(failure == FftStatus.lengthMismatch);
+    try
+    {
+        realPlan.rfftInto(x, shortOutput);
+        assert(0);
+    }
+    catch (FftException e) assert(e.status == failure);
     T[n] native;
     native[] = 0;
     static assert(is(typeof(rfft(native)) == Z[n / 2 + 1]));
@@ -63,31 +74,31 @@ private void buffers() @safe @nogc
     x.lightScope.field[] = 1;
     auto half = RCArray!Sample(4);
     auto work = rcslice!Sample(irfftWorkspaceLength!double(n));
-    assert(rfftInto(x, half, work));
+    assert(tryRfftInto(x, half, work) == FftStatus.success);
     assert(abs(half[0].re - n) < 1e-12);
     double[n] back;
-    assert(plan.irfftInto(half, back, work));
+    assert(plan.tryIrfftInto(half, back, work) == FftStatus.success);
     foreach (v; back) assert(abs(v - 1) < 1e-12);
-    assert(plan.rfftInto(back, half, work));
-    assert(irfftInto(half, x, work));
+    assert(plan.tryRfftInto(back, half, work) == FftStatus.success);
+    assert(tryIrfftInto(half, x, work) == FftStatus.success);
     auto data = RCArray!Sample(n);
     foreach (ref v; data[]) v = Sample(1, 0);
     Sample[n] output;
-    assert(fftInto(data, output, work));
-    assert(plan.ifftInto(output, data, work));
-    assert(plan.fftInto(data, data, work));
-    assert(ifftInto(data, data, work));
+    assert(tryFftInto(data, output, work) == FftStatus.success);
+    assert(plan.tryIfftInto(output, data, work) == FftStatus.success);
+    assert(plan.tryFftInto(data, data, work) == FftStatus.success);
+    assert(tryIfftInto(data, data, work) == FftStatus.success);
     foreach (v; data[]) assert(abs(v - Sample(1, 0)) < 1e-12);
     auto shortWork = RCArray!Sample(1);
-    assert(!plan.fftInto(data, data, shortWork));
-    assert(!plan.fftInto(data, data, data));
-    assert(!plan.fftInto(data, data, null));
+    assert(plan.tryFftInto(data, data, shortWork) == FftStatus.insufficientWorkspace);
+    assert(plan.tryFftInto(data, data, data) == FftStatus.overlap);
+    assert(plan.tryFftInto(data, data, null) == FftStatus.insufficientWorkspace);
     auto overlap = rcslice!Sample(n + 1);
     overlap.lightScope.field[] = Sample(2, 0);
-    assert(!plan.fftInto(overlap[0 .. n], overlap[1 .. $], work));
+    assert(plan.tryFftInto(overlap[0 .. n], overlap[1 .. $], work) == FftStatus.overlap);
     foreach (v; overlap.lightScope.field) assert(v == Sample(2, 0));
-    assert(!plan.fftInto(data, work[0 .. n], work));
-    assert(plan.fftInto(output, output, work));
+    assert(plan.tryFftInto(data, work[0 .. n], work) == FftStatus.overlap);
+    assert(plan.tryFftInto(output, output, work) == FftStatus.success);
     foreach (v; data[]) assert(abs(v - Sample(1, 0)) < 1e-12);
 }
 
@@ -115,8 +126,8 @@ private void allocator() @system @nogc
     assert(back == x.lightScope.field);
     auto data = RCArray!Sample(8);
     foreach (ref v; data[]) v = Sample(1, 0);
-    assert(plan.fftInto(data, data, null));
-    assert(plan.ifftInto(data, data, null));
+    assert(plan.tryFftInto(data, data, null) == FftStatus.success);
+    assert(plan.tryIfftInto(data, data, null) == FftStatus.success);
     auto full = plan.makeFft(a, data);
     scope(exit) a.dispose(full);
     auto restored = makeIfft(a, rcFft(data));
@@ -135,8 +146,42 @@ private void allocator() @system @nogc
     region.deallocate(reclaimed);
 }
 
+// With DIP1008 the throwing path can also run without the GC. Catch the
+// exception here so the caller remains nothrow.
+static if (__traits(compiles, () @nogc { throw new Exception("test"); }))
+private void checkNogcThrows(ref const FftRealPlan!double plan) @safe @nogc nothrow
+{
+    double[8] input;
+    input[] = 1;
+    Sample[5] output;
+    Sample[4] tables;
+    auto spec = plan.spec;
+    auto mir = RCArray!Sample(5);
+    try
+    {
+        rfftInto(input, output, tables);
+        plan.rfftInto(input, output, null);
+        if (!spec.initialize(tables)) assert(0);
+        spec.rfftInto(tables, input, output, null);
+        plan.rfftInto(input, mir, null);
+        assert(mir[0].re == 8 && output[0] == mir[0]);
+        plan.rfftInto(input, output[1 .. $], null);
+        assert(0);
+    }
+    catch (Exception e)
+    {
+        auto failure = cast(FftException) e;
+        assert(failure && failure.status == FftStatus.lengthMismatch);
+    }
+}
+
 void main()
 {
+    static if (is(typeof(checkNogcThrows)))
+    {
+        auto plan = FftRealPlan!double(8);
+        checkNogcThrows(plan);
+    }
     check!(float, 8)();
     check!(double, 7)();
     buffers();

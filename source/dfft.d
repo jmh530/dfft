@@ -4,6 +4,70 @@ module dfft;
 import std.complex : Complex, conj;
 import std.exception : enforce;
 
+/// Result of a checked destination transform. Compare explicitly with
+/// `FftStatus.success`. A status cannot be used as a boolean.
+struct FftStatus
+{
+    private enum Code : ubyte
+    {
+        uninitialized, success, invalidPlan, unsupportedLength,
+        lengthMismatch, insufficientTables, insufficientWorkspace, overlap
+    }
+
+    private Code code;
+
+    private this(Code code) @safe pure nothrow @nogc
+    {
+        this.code = code;
+    }
+
+    /// Default value before a call.
+    enum uninitialized = FftStatus(Code.uninitialized);
+    /// The destination contains the requested transform.
+    enum success = FftStatus(Code.success);
+    /// An invalid plan or specification was supplied.
+    enum invalidPlan = FftStatus(Code.invalidPlan);
+    /// The length is zero or the transform or combined workspace is too large.
+    enum unsupportedLength = FftStatus(Code.unsupportedLength);
+    /// The sample count or spectrum size does not match the transform.
+    enum lengthMismatch = FftStatus(Code.lengthMismatch);
+    /// The supplied coefficient buffer is too short.
+    enum insufficientTables = FftStatus(Code.insufficientTables);
+    /// The supplied workspace or scratch buffer is too short.
+    enum insufficientWorkspace = FftStatus(Code.insufficientWorkspace);
+    /// Buffers overlap in a way the operation does not support.
+    enum overlap = FftStatus(Code.overlap);
+}
+
+/// Thrown by destination transforms on validation failure.
+final class FftException : Exception
+{
+    /// The same failure code returned by the corresponding try operation.
+    immutable FftStatus status;
+
+    private this(FftStatus status, string message) @safe pure nothrow @nogc
+    {
+        super(message);
+        this.status = status;
+    }
+}
+
+// Infer @nogc when the compiler supports allocating exceptions without the GC.
+private void checkStatus()(FftStatus status) @safe pure
+{
+    final switch (status.code)
+    {
+        case FftStatus.Code.success: return;
+        case FftStatus.Code.uninitialized: throw new FftException(status, "Missing FFT status");
+        case FftStatus.Code.invalidPlan: throw new FftException(status, "Invalid FFT plan or specification");
+        case FftStatus.Code.unsupportedLength: throw new FftException(status, "Unsupported FFT length");
+        case FftStatus.Code.lengthMismatch: throw new FftException(status, "Incorrect FFT input or output length");
+        case FftStatus.Code.insufficientTables: throw new FftException(status, "FFT coefficient buffer is too short");
+        case FftStatus.Code.insufficientWorkspace: throw new FftException(status, "FFT workspace is too short");
+        case FftStatus.Code.overlap: throw new FftException(status, "FFT buffers overlap");
+    }
+}
+
 /// Double-precision complex sample.
 alias Sample = Complex!double;
 
@@ -329,11 +393,26 @@ private struct RealPacking(T)
     }
 }
 
+// Check the caller's tables before creating a scoped view. The plan's
+// checked execution path validates the other buffers before any writes.
+private FftStatus withTables(alias execute, Plan, S, T, I, O)(S spec,
+    scope const(Complex!T)[] tables, scope const(I)[] input, scope O[] output,
+    scope Complex!T[] scratch) @safe pure nothrow @nogc
+{
+    if (!spec.length) return FftStatus.invalidPlan;
+    if (tables.length < spec.tableLength) return FftStatus.insufficientTables;
+    if (!disjoint(tables, input) || !disjoint(tables, output) ||
+        !disjoint(tables, scratch)) return FftStatus.overlap;
+    scope view = Plan(spec, tables);
+    return execute(view, input, output, scratch);
+}
+
 /++
 Storage for a native complex FFT, obtained from FftComplexPlan.requirements.
 Counts are in Complex!T elements. A specification stores only sizes.
 Initialize tables once and pass them unchanged to each
-execution. All slices in a call must be disjoint. No call retains a slice.
+execution. Only complex input and output may coincide exactly.
+No call retains a slice.
 Params:
     T = float or double.
 +/
@@ -379,43 +458,126 @@ struct FftComplexSpec(T)
     /++ Params:
             tables = At least tableLength writable elements for a supported length.
                 The prefix is overwritten without reading its initial contents.
-        Returns: No value. Keep the initialized prefix unchanged until the last use.
+        Returns: True on success. An invalid specification or short buffer
+            returns false without writing. Keep the initialized prefix unchanged
+            until the last use.
     +/
-    void initialize(scope Z[] tables) const @safe pure nothrow @nogc
-    in (n && tables.length >= tableLength)
+    bool initialize(scope Z[] tables) const @safe pure nothrow @nogc
+    {
+        if (!n || tables.length < tableLength) return false;
+        initializeUnchecked(tables);
+        return true;
+    }
+
+    private void initializeUnchecked(scope Z[] tables) const @safe pure nothrow @nogc
     {
         scope view = FftComplexPlan!T(this, tables);
         view.initialize(tables[0 .. tableLength]);
     }
 
     /++ Params:
-            tables = At least tableLength elements initialized by this layout.
-            buffer = Exactly length samples overwritten by unscaled bins, DC first.
-            scratch = At least scratchLength elements, omitted for powers of two.
-        Returns: No value. The caller retains all storage.
+            tables = At least tableLength elements initialized by this specification.
+                Keep separate from input, output and scratch.
+            input = Exactly length complex samples.
+            output = Exactly length unscaled complex bins, DC first.
+                May equal input exactly for in-place execution.
+            scratch = Disjoint buffer of at least scratchLength complex
+                elements. Pass null for zero available elements.
+        Returns: `void` for fftInto. tryFftInto returns
+            `FftStatus.success` or a failure code without modifying the destination.
+            Uses caller-provided storage.
+        Throws: fftInto throws `FftException` on validation failure.
     +/
-    void forward(scope const(Z)[] tables, scope Z[] buffer, scope Z[] scratch = null)
-        const @safe pure nothrow @nogc
-    in (n && tables.length >= tableLength)
-    in (disjoint(tables, buffer) && disjoint(tables, scratch))
+    void fftInto(scope const(Z)[] tables, scope const(Z)[] input,
+        scope Z[] output, scope Z[] scratch) const @safe pure
     {
-        scope view = FftComplexPlan!T(this, tables);
-        view.run!false(buffer, scratch);
+        checkStatus(tryFftInto(tables, input, output, scratch));
+    }
+
+    /// ditto
+    FftStatus tryFftInto(scope const(Z)[] tables, scope const(Z)[] input,
+        scope Z[] output, scope Z[] scratch) const @safe pure nothrow @nogc
+    {
+        return withTables!(dfft.tryFftInto, FftComplexPlan!T)(this, tables, input, output, scratch);
     }
 
     /++ Params:
-            tables = At least tableLength elements initialized by this layout.
-            buffer = Exactly length natural-order bins overwritten by normalized samples.
-            scratch = At least scratchLength elements, omitted for powers of two.
-        Returns: No value. The caller retains all storage.
+            tables = At least tableLength elements initialized by this specification.
+                Keep separate from input, output and scratch.
+            input = Exactly length complex bins in natural order.
+            output = Exactly length normalized complex samples.
+                May equal input exactly for in-place execution.
+            scratch = Disjoint buffer of at least scratchLength complex
+                elements. Pass null for zero available elements.
+        Returns: `void` for ifftInto. tryIfftInto returns
+            `FftStatus.success` or a failure code without modifying the destination.
+            Uses caller-provided storage.
+        Throws: ifftInto throws `FftException` on validation failure.
     +/
-    void inverse(scope const(Z)[] tables, scope Z[] buffer, scope Z[] scratch = null)
-        const @safe pure nothrow @nogc
-    in (n && tables.length >= tableLength)
-    in (disjoint(tables, buffer) && disjoint(tables, scratch))
+    void ifftInto(scope const(Z)[] tables, scope const(Z)[] input,
+        scope Z[] output, scope Z[] scratch) const @safe pure
     {
-        scope view = FftComplexPlan!T(this, tables);
-        view.run!true(buffer, scratch);
+        checkStatus(tryIfftInto(tables, input, output, scratch));
+    }
+
+    /// ditto
+    FftStatus tryIfftInto(scope const(Z)[] tables, scope const(Z)[] input,
+        scope Z[] output, scope Z[] scratch) const @safe pure nothrow @nogc
+    {
+        return withTables!(dfft.tryIfftInto, FftComplexPlan!T)(this, tables, input, output, scratch);
+    }
+
+    /++ Params:
+            tables = At least tableLength elements initialized by this specification.
+                Keep separate from input, output and scratch.
+            input = Exactly length real samples.
+            output = Exactly realBins unscaled complex bins, DC first.
+                Must be disjoint from input.
+            scratch = Disjoint buffer of at least realScratchLength complex
+                elements. Pass null for zero available elements.
+        Returns: `void` for rfftInto. tryRfftInto returns
+            `FftStatus.success` or a failure code without modifying the destination.
+            Uses caller-provided storage.
+        Throws: rfftInto throws `FftException` on validation failure.
+    +/
+    void rfftInto(scope const(Z)[] tables, scope const(T)[] input,
+        scope Z[] output, scope Z[] scratch) const @safe pure
+    {
+        checkStatus(tryRfftInto(tables, input, output, scratch));
+    }
+
+    /// ditto
+    FftStatus tryRfftInto(scope const(Z)[] tables, scope const(T)[] input,
+        scope Z[] output, scope Z[] scratch) const @safe pure nothrow @nogc
+    {
+        return withTables!(dfft.tryRfftInto, FftComplexPlan!T)(this, tables, input, output, scratch);
+    }
+
+    /++ Params:
+            tables = At least tableLength elements initialized by this specification.
+                Keep separate from input, output and scratch.
+            input = Exactly realBins complex bins. Imaginary DC and even-length
+                Nyquist components are ignored.
+            output = Exactly length normalized real samples.
+                Must be disjoint from input.
+            scratch = Disjoint buffer of at least realScratchLength complex
+                elements. Pass null for zero available elements.
+        Returns: `void` for irfftInto. tryIrfftInto returns
+            `FftStatus.success` or a failure code without modifying the destination.
+            Uses caller-provided storage.
+        Throws: irfftInto throws `FftException` on validation failure.
+    +/
+    void irfftInto(scope const(Z)[] tables, scope const(Z)[] input,
+        scope T[] output, scope Z[] scratch) const @safe pure
+    {
+        checkStatus(tryIrfftInto(tables, input, output, scratch));
+    }
+
+    /// ditto
+    FftStatus tryIrfftInto(scope const(Z)[] tables, scope const(Z)[] input,
+        scope T[] output, scope Z[] scratch) const @safe pure nothrow @nogc
+    {
+        return withTables!(dfft.tryIrfftInto, FftComplexPlan!T)(this, tables, input, output, scratch);
     }
 }
 
@@ -427,8 +589,8 @@ struct FftComplexSpec(T)
     Sample[layout.scratchLength] scratch;
     Sample[7] x;
     x[] = Sample(1, 0);
-    layout.initialize(tables[]);
-    layout.forward(tables[], x[], scratch[]);
+    assert(layout.initialize(tables[]));
+    assert(layout.tryFftInto(tables, x, x, scratch) == FftStatus.success);
     assert(x[0] == Sample(7, 0));
 }
 
@@ -480,49 +642,75 @@ struct FftRealSpec(T)
     /++ Params:
             tables = At least tableLength writable elements for a supported length.
                 The prefix is overwritten without reading its initial contents.
-        Returns: No value. Keep the initialized prefix unchanged until the last use.
+        Returns: True on success. An invalid specification or short buffer
+            returns false without writing. Keep the initialized prefix unchanged
+            until the last use.
     +/
-    void initialize(scope Z[] tables) const @safe pure nothrow @nogc
-    in (n && tables.length >= tableLength)
+    bool initialize(scope Z[] tables) const @safe pure nothrow @nogc
     {
-        inner.initialize(tables[0 .. inner.tableLength]);
+        if (!n || tables.length < tableLength) return false;
+        initializeUnchecked(tables);
+        return true;
+    }
+
+    private void initializeUnchecked(scope Z[] tables) const @safe pure nothrow @nogc
+    {
+        inner.initializeUnchecked(tables[0 .. inner.tableLength]);
         if (n % 2 == 0)
             RealPacking!T.initialize(n, tables[inner.tableLength .. tableLength]);
     }
 
     /++ Params:
-            tables = At least tableLength elements initialized by this layout.
-            input = Exactly length real samples, preserved.
-            spectrum = Exactly bins unscaled outputs starting with DC.
-            scratch = At least forwardScratchLength elements, optional when zero.
-        Returns: No value. The last bin can be complex for odd lengths.
+            tables = At least tableLength elements initialized by this specification.
+                Keep separate from input, output and scratch.
+            input = Exactly length real samples.
+            output = Exactly bins unscaled complex bins, DC first.
+                Must be disjoint from input.
+            scratch = Disjoint buffer of at least forwardScratchLength complex
+                elements. Pass null for zero available elements.
+        Returns: `void` for rfftInto. tryRfftInto returns
+            `FftStatus.success` or a failure code without modifying the destination.
+            Uses caller-provided storage.
+        Throws: rfftInto throws `FftException` on validation failure.
     +/
-    void forward(scope const(Z)[] tables, scope const(T)[] input,
-        scope Z[] spectrum, scope Z[] scratch = null) const @safe pure nothrow @nogc
-    in (n && tables.length >= tableLength)
-    in (disjoint(tables, spectrum) && disjoint(tables, scratch))
-    in (disjoint(tables, input))
+    void rfftInto(scope const(Z)[] tables, scope const(T)[] input,
+        scope Z[] output, scope Z[] scratch) const @safe pure
     {
-        scope view = FftRealPlan!T(this, tables);
-        view.forward(input, spectrum, scratch);
+        checkStatus(tryRfftInto(tables, input, output, scratch));
+    }
+
+    /// ditto
+    FftStatus tryRfftInto(scope const(Z)[] tables, scope const(T)[] input,
+        scope Z[] output, scope Z[] scratch) const @safe pure nothrow @nogc
+    {
+        return withTables!(dfft.tryRfftInto, FftRealPlan!T)(this, tables, input, output, scratch);
     }
 
     /++ Params:
-            tables = At least tableLength elements initialized by this layout.
-            spectrum = Exactly bins inputs, preserved. Imaginary DC and even-length
+            tables = At least tableLength elements initialized by this specification.
+                Keep separate from input, output and scratch.
+            input = Exactly bins complex bins. Imaginary DC and even-length
                 Nyquist components are ignored.
             output = Exactly length normalized real samples.
-            scratch = At least scratchLength complex elements, optional when zero.
-        Returns: No value. The caller retains all storage.
+                Must be disjoint from input.
+            scratch = Disjoint buffer of at least scratchLength complex
+                elements. Pass null for zero available elements.
+        Returns: `void` for irfftInto. tryIrfftInto returns
+            `FftStatus.success` or a failure code without modifying the destination.
+            Uses caller-provided storage.
+        Throws: irfftInto throws `FftException` on validation failure.
     +/
-    void inverse(scope const(Z)[] tables, scope const(Z)[] spectrum,
-        scope T[] output, scope Z[] scratch = null) const @safe pure nothrow @nogc
-    in (n && tables.length >= tableLength)
-    in (disjoint(tables, spectrum) && disjoint(tables, scratch))
-    in (disjoint(tables, output))
+    void irfftInto(scope const(Z)[] tables, scope const(Z)[] input,
+        scope T[] output, scope Z[] scratch) const @safe pure
     {
-        scope view = FftRealPlan!T(this, tables);
-        view.inverse(spectrum, output, scratch);
+        checkStatus(tryIrfftInto(tables, input, output, scratch));
+    }
+
+    /// ditto
+    FftStatus tryIrfftInto(scope const(Z)[] tables, scope const(Z)[] input,
+        scope T[] output, scope Z[] scratch) const @safe pure nothrow @nogc
+    {
+        return withTables!(dfft.tryIrfftInto, FftRealPlan!T)(this, tables, input, output, scratch);
     }
 }
 
@@ -534,9 +722,9 @@ struct FftRealSpec(T)
     Sample[layout.scratchLength] scratch;
     Sample[layout.bins] bins;
     double[4] x = [1, 2, 3, 4];
-    layout.initialize(tables[]);
-    layout.forward(tables[], x[], bins[]);
-    layout.inverse(tables[], bins[], x[], scratch[]);
+    assert(layout.initialize(tables[]));
+    assert(layout.tryRfftInto(tables, x, bins, null) == FftStatus.success);
+    assert(layout.tryIrfftInto(tables, bins, x, scratch) == FftStatus.success);
     assert(x[] == [1.0, 2, 3, 4]);
 }
 
@@ -613,7 +801,7 @@ struct FftComplexPlan(T)
         const layout = requirements(length);
         enforce(layout.length, "Unsupported complex FFT length");
         auto data = new Z[layout.tableLength];
-        layout.initialize(data);
+        layout.initializeUnchecked(data);
         this(layout, data);
     }
 
@@ -1028,7 +1216,7 @@ struct FftRealPlan(T)
         const layout = requirements(length);
         enforce(layout.length, "Unsupported real FFT length");
         auto data = new Z[layout.tableLength];
-        layout.initialize(data);
+        layout.initializeUnchecked(data);
         this(layout, data);
     }
 
@@ -1154,8 +1342,7 @@ private struct Prepared(S, Owner, alias Factory = void)
         else
             tables = Owner(spec.tableLength);
         scope Z[] data = borrow(tables);
-        if (data.length < spec.tableLength) return;
-        spec.initialize(data);
+        if (!spec.initialize(data)) return;
         description = spec;
     }
 
@@ -1338,45 +1525,53 @@ size_t irfftWorkspaceLength(T)(size_t n) @safe pure nothrow @nogc
     return totalWorkspace!T(spec.tableLength, spec.scratchLength);
 }
 
-private bool oneOffComplex(bool inverse, T)(scope const(Complex!T)[] input,
+private FftStatus oneOffComplex(bool inverse, T)(scope const(Complex!T)[] input,
     scope Complex!T[] output, scope Complex!T[] work) @safe pure nothrow @nogc
 {
     const spec = FftComplexPlan!T.requirements(input.length);
-    if (!spec.length || output.length != input.length) return false;
+    if (!spec.length) return FftStatus.unsupportedLength;
+    if (output.length != input.length) return FftStatus.lengthMismatch;
     const count = totalWorkspace!T(spec.tableLength, spec.scratchLength);
-    if (count == size_t.max || work.length < count || !disjoint(work, input) ||
+    if (count == size_t.max) return FftStatus.unsupportedLength;
+    if (work.length < count) return FftStatus.insufficientWorkspace;
+    if (!disjoint(work, input) ||
         !disjoint(work, output) || (input.ptr !is output.ptr && !disjoint(input, output)))
-        return false;
+        return FftStatus.overlap;
     auto tables = work[0 .. spec.tableLength];
-    spec.initialize(tables);
+    spec.initializeUnchecked(tables);
     if (input.ptr !is output.ptr) output[] = input[];
-    static if (inverse) spec.inverse(tables, output, work[spec.tableLength .. count]);
-    else spec.forward(tables, output, work[spec.tableLength .. count]);
-    return true;
+    scope view = FftComplexPlan!T(spec, tables);
+    view.run!inverse(output, work[spec.tableLength .. count]);
+    return FftStatus.success;
 }
 
-private bool complexInto(bool inverse, T, P)(ref const P plan,
+private FftStatus complexInto(bool inverse, T, P)(ref const P plan,
     scope const(Complex!T)[] input, scope Complex!T[] output, scope Complex!T[] scratch)
     @safe pure nothrow @nogc
 {
-    if (!plan.length || input.length != plan.length || output.length != plan.length ||
-        scratch.length < plan.scratchLength || !disjoint(input, scratch) ||
-        !disjoint(output, scratch)) return false;
+    if (!plan.length) return FftStatus.invalidPlan;
+    if (input.length != plan.length || output.length != plan.length)
+        return FftStatus.lengthMismatch;
+    if (scratch.length < plan.scratchLength) return FftStatus.insufficientWorkspace;
+    if (!disjoint(input, scratch) || !disjoint(output, scratch)) return FftStatus.overlap;
     if (input.ptr !is output.ptr)
     {
-        if (!disjoint(input, output)) return false;
+        if (!disjoint(input, output)) return FftStatus.overlap;
         output[] = input[];
     }
     static if (is(P == FftComplexPlan!T)) plan.run!inverse(output, scratch);
-    else static if (inverse) plan.spec.inverse(borrow(plan.tables), output, scratch);
-    else plan.spec.forward(borrow(plan.tables), output, scratch);
-    return true;
+    else
+    {
+        scope view = FftComplexPlan!T(plan.spec, borrow(plan.tables));
+        view.run!inverse(output, scratch);
+    }
+    return FftStatus.success;
 }
 
-private enum complexCapable(P, T) = is(P == FftComplexPlan!T) ||
-    is(P : Prepared!(FftComplexSpec!T, O, F), O, alias F);
-private enum realCapable(P, T) = complexCapable!(P, T) || is(P == FftRealPlan!T) ||
-    is(P : Prepared!(FftRealSpec!T, O, F), O, alias F);
+private enum complexCapable(P, T) = scalar!T && (is(P == FftComplexPlan!T) ||
+    is(P : Prepared!(FftComplexSpec!T, O, F), O, alias F));
+private enum realCapable(P, T) = scalar!T && (complexCapable!(P, T) ||
+    is(P == FftRealPlan!T) || is(P : Prepared!(FftRealSpec!T, O, F), O, alias F));
 
 private size_t realWork(bool inverse, P)(ref const P plan) @safe pure nothrow @nogc
 {
@@ -1396,7 +1591,7 @@ private R preparedResult(alias execute, R, T, size_t N, size_t count, P, I)(
     else
         auto work = new Complex!T[count];
     R result;
-    enforce(execute(plan, input, result[], work[]), "Invalid prepared FFT buffers");
+    checkStatus(execute(plan, input, result[], work[]));
     return result;
 }
 
@@ -1416,7 +1611,7 @@ private O[] allocateTransform(alias execute, T, I, O, A)(ref A allocator,
         scope(exit) if (workspace.length) allocator.dispose(workspace);
         if (workspace.length != count) return null;
 
-        if (!execute(input, output, workspace)) return null;
+        if (execute(input, output, workspace) != FftStatus.success) return null;
     }
     keep = true;
     return output;
@@ -1434,10 +1629,20 @@ private auto workspace(T)(size_t count) @safe pure nothrow
         W = Inferred mutable complex array type or typeof(null).
         workspace = Disjoint workspace of at least fftWorkspaceLength!T(N)
             complex elements. Holds temporary coefficients and scratch.
-    Returns: True on success. Invalid sizes or overlap return false before
-        writing. No allocation. Use a plan to reuse coefficients.
+    Returns: `void` for fftInto. tryFftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Uses caller-provided storage.
+    Throws: fftInto throws `FftException` on validation failure.
 +/
-bool fftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
+void fftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
+    scope auto ref W workspace) @safe pure
+    if (scalar!T && is(W : Complex!T[]))
+{
+    checkStatus(tryFftInto(input, output, workspace));
+}
+
+/// ditto
+FftStatus tryFftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
     scope auto ref W workspace) @safe pure nothrow @nogc
     if (scalar!T && is(W : Complex!T[]))
 {
@@ -1449,15 +1654,25 @@ bool fftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
         T = float or double.
         input = N complex samples, preserved unless used as output.
         output = Exactly N unscaled bins, DC first. May equal input exactly.
-    Returns: True on success, false for invalid lengths or overlap without
-        writing. Nonempty temporary storage uses the GC.
+    Returns: `void` for fftInto. tryFftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Allocates GC workspace when needed.
+    Throws: fftInto throws `FftException` on validation failure.
 +/
-bool fftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe pure nothrow
+void fftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe pure
+    if (scalar!T)
+{
+    checkStatus(tryFftInto(input, output));
+}
+
+/// ditto
+FftStatus tryFftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe pure nothrow
     if (scalar!T)
 {
     const count = fftWorkspaceLength!T(input.length);
-    if (count == size_t.max || input.length != output.length) return false;
-    return fftInto(input, output, workspace!T(count));
+    if (count == size_t.max) return FftStatus.unsupportedLength;
+    if (input.length != output.length) return FftStatus.lengthMismatch;
+    return tryFftInto(input, output, workspace!T(count));
 }
 
 /++ Params:
@@ -1469,10 +1684,20 @@ bool fftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe 
         W = Inferred mutable complex array type or typeof(null).
         scratch = Disjoint complex workspace of at least scratchLength.
             Pass null for zero available elements.
-    Returns: True on success. Invalid sizes or overlap return false without
-        modifying output. No allocation.
+    Returns: `void` for fftInto. tryFftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Uses caller-provided storage.
+    Throws: fftInto throws `FftException` on validation failure.
 +/
-bool fftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
+void fftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
+    scope Complex!T[] output, scope auto ref W scratch) @safe pure
+    if (complexCapable!(P, T) && is(W : Complex!T[]))
+{
+    checkStatus(tryFftInto(plan, input, output, scratch));
+}
+
+/// ditto
+FftStatus tryFftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output, scope auto ref W scratch) @safe pure nothrow @nogc
     if (complexCapable!(P, T) && is(W : Complex!T[]))
 {
@@ -1486,9 +1711,9 @@ bool fftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
     Sample[7] x, bins, scratch;
     x[] = Sample(0, 0);
     x[0] = Sample(1, 0);
-    assert(plan.fftInto(x, bins, scratch));
+    assert(plan.tryFftInto(x, bins, scratch) == FftStatus.success);
     foreach (v; bins) assert(v == Sample(1, 0));
-    assert(plan.ifftInto(bins, bins, scratch));
+    assert(plan.tryIfftInto(bins, bins, scratch) == FftStatus.success);
 }
 
 /++ Params:
@@ -1497,16 +1722,27 @@ bool fftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
         plan = Plan for N samples. Its coefficients are reused.
         input = N complex samples, preserved unless used as output.
         output = Destination for N unscaled bins, DC first. May equal input exactly.
-    Returns: True on success. Invalid sizes or overlap return false without
-        modifying output. Allocates GC scratch when needed.
+    Returns: `void` for fftInto. tryFftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Allocates GC workspace when needed.
+    Throws: fftInto throws `FftException` on validation failure.
 +/
-bool fftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
+void fftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
+    scope Complex!T[] output) @safe pure
+    if (complexCapable!(P, T))
+{
+    checkStatus(tryFftInto(plan, input, output));
+}
+
+/// ditto
+FftStatus tryFftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output) @safe pure nothrow
     if (complexCapable!(P, T))
 {
-    if (!plan.length || input.length != plan.length || output.length != plan.length)
-        return false;
-    return fftInto(plan, input, output, workspace!T(plan.scratchLength));
+    if (!plan.length) return FftStatus.invalidPlan;
+    if (input.length != plan.length || output.length != plan.length)
+        return FftStatus.lengthMismatch;
+    return tryFftInto(plan, input, output, workspace!T(plan.scratchLength));
 }
 
 /++ Params:
@@ -1522,7 +1758,7 @@ Complex!T[] fft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe
 {
     enforce(plan.length && input.length == plan.length, "Incorrect fft input length");
     auto output = new Complex!T[plan.length];
-    enforce(fftInto(plan, input, output), "Invalid fft buffers");
+    fftInto(plan, input, output);
     return output;
 }
 
@@ -1540,7 +1776,7 @@ auto fft(T, P, size_t N)(ref const P plan, scope auto ref const(Complex!T)[N] in
     if (complexCapable!(P, T) && N > 0)
 {
     enum count = FftComplexPlan!T.requirements(N).scratchLength;
-    return preparedResult!(fftInto, Complex!T[N], T, N, count)(plan, input[]);
+    return preparedResult!(tryFftInto, Complex!T[N], T, N, count)(plan, input[]);
 }
 
 /++ Params:
@@ -1573,8 +1809,8 @@ auto fft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure nothr
     else
         auto work = new Complex!T[count];
     Complex!T[N] result;
-    const ok = fftInto(input[], result[], work[]);
-    assert(ok);
+    const ok = tryFftInto(input[], result[], work[]);
+    assert(ok == FftStatus.success);
     return result;
 }
 
@@ -1594,7 +1830,7 @@ Complex!T[] makeFft(A, T)(ref A allocator, scope const(Complex!T)[] input)
     const count = fftWorkspaceLength!T(input.length);
     if (count == size_t.max) return null;
     alias Z = Complex!T;
-    return allocateTransform!(fftInto, T, Z, Z)(allocator, input, input.length, count);
+    return allocateTransform!(tryFftInto, T, Z, Z)(allocator, input, input.length, count);
 }
 
 /++ Params:
@@ -1615,9 +1851,9 @@ Complex!T[] makeFft(P, A, T)(ref const P plan, ref A allocator,
 {
     const n = plan.length;
     if (!n || input.length != n) return null;
-    bool execute(scope const(Complex!T)[] x, scope Complex!T[] y, scope Complex!T[] w)
+    FftStatus execute(scope const(Complex!T)[] x, scope Complex!T[] y, scope Complex!T[] w)
     {
-        return fftInto(plan, x, y, w);
+        return tryFftInto(plan, x, y, w);
     }
     return allocateTransform!(execute, T, Complex!T, Complex!T)(allocator, input,
         n, plan.scratchLength);
@@ -1630,10 +1866,20 @@ Complex!T[] makeFft(P, A, T)(ref const P plan, ref A allocator,
         W = Inferred mutable complex array type or typeof(null).
         workspace = Disjoint workspace of at least fftWorkspaceLength!T(N)
             complex elements. Holds temporary coefficients and scratch.
-    Returns: True on success. Invalid sizes or overlap return false before
-        writing. No allocation. Use a plan to reuse coefficients.
+    Returns: `void` for ifftInto. tryIfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Uses caller-provided storage.
+    Throws: ifftInto throws `FftException` on validation failure.
 +/
-bool ifftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
+void ifftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
+    scope auto ref W workspace) @safe pure
+    if (scalar!T && is(W : Complex!T[]))
+{
+    checkStatus(tryIfftInto(input, output, workspace));
+}
+
+/// ditto
+FftStatus tryIfftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
     scope auto ref W workspace) @safe pure nothrow @nogc
     if (scalar!T && is(W : Complex!T[]))
 {
@@ -1645,15 +1891,25 @@ bool ifftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
         T = float or double.
         input = N bins in natural order, preserved unless used as output.
         output = Exactly N normalized complex samples. May equal input exactly.
-    Returns: True on success, false for invalid lengths or overlap without
-        writing. Nonempty temporary storage uses the GC.
+    Returns: `void` for ifftInto. tryIfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Allocates GC workspace when needed.
+    Throws: ifftInto throws `FftException` on validation failure.
 +/
-bool ifftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe pure nothrow
+void ifftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe pure
+    if (scalar!T)
+{
+    checkStatus(tryIfftInto(input, output));
+}
+
+/// ditto
+FftStatus tryIfftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe pure nothrow
     if (scalar!T)
 {
     const count = fftWorkspaceLength!T(input.length);
-    if (count == size_t.max || input.length != output.length) return false;
-    return ifftInto(input, output, workspace!T(count));
+    if (count == size_t.max) return FftStatus.unsupportedLength;
+    if (input.length != output.length) return FftStatus.lengthMismatch;
+    return tryIfftInto(input, output, workspace!T(count));
 }
 
 /++ Params:
@@ -1665,10 +1921,20 @@ bool ifftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe
         W = Inferred mutable complex array type or typeof(null).
         scratch = Disjoint complex workspace of at least scratchLength.
             Pass null for zero available elements.
-    Returns: True on success. Invalid sizes or overlap return false without
-        modifying output. No allocation.
+    Returns: `void` for ifftInto. tryIfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Uses caller-provided storage.
+    Throws: ifftInto throws `FftException` on validation failure.
 +/
-bool ifftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
+void ifftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
+    scope Complex!T[] output, scope auto ref W scratch) @safe pure
+    if (complexCapable!(P, T) && is(W : Complex!T[]))
+{
+    checkStatus(tryIfftInto(plan, input, output, scratch));
+}
+
+/// ditto
+FftStatus tryIfftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output, scope auto ref W scratch) @safe pure nothrow @nogc
     if (complexCapable!(P, T) && is(W : Complex!T[]))
 {
@@ -1681,16 +1947,27 @@ bool ifftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
         plan = Plan for N samples. Its coefficients are reused.
         input = N bins in natural order, preserved unless used as output.
         output = Destination for N normalized complex samples. May equal input exactly.
-    Returns: True on success. Invalid sizes or overlap return false without
-        modifying output. Allocates GC scratch when needed.
+    Returns: `void` for ifftInto. tryIfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Allocates GC workspace when needed.
+    Throws: ifftInto throws `FftException` on validation failure.
 +/
-bool ifftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
+void ifftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
+    scope Complex!T[] output) @safe pure
+    if (complexCapable!(P, T))
+{
+    checkStatus(tryIfftInto(plan, input, output));
+}
+
+/// ditto
+FftStatus tryIfftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output) @safe pure nothrow
     if (complexCapable!(P, T))
 {
-    if (!plan.length || input.length != plan.length || output.length != plan.length)
-        return false;
-    return ifftInto(plan, input, output, workspace!T(plan.scratchLength));
+    if (!plan.length) return FftStatus.invalidPlan;
+    if (input.length != plan.length || output.length != plan.length)
+        return FftStatus.lengthMismatch;
+    return tryIfftInto(plan, input, output, workspace!T(plan.scratchLength));
 }
 
 /++ Params:
@@ -1706,7 +1983,7 @@ Complex!T[] ifft(T, P)(ref const P plan, scope const(Complex!T)[] input) @safe
 {
     enforce(plan.length && input.length == plan.length, "Incorrect ifft input length");
     auto output = new Complex!T[plan.length];
-    enforce(ifftInto(plan, input, output), "Invalid ifft buffers");
+    ifftInto(plan, input, output);
     return output;
 }
 
@@ -1724,7 +2001,7 @@ auto ifft(T, P, size_t N)(ref const P plan, scope auto ref const(Complex!T)[N] i
     if (complexCapable!(P, T) && N > 0)
 {
     enum count = FftComplexPlan!T.requirements(N).scratchLength;
-    return preparedResult!(ifftInto, Complex!T[N], T, N, count)(plan, input[]);
+    return preparedResult!(tryIfftInto, Complex!T[N], T, N, count)(plan, input[]);
 }
 
 /++ Params:
@@ -1757,8 +2034,8 @@ auto ifft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure noth
     else
         auto work = new Complex!T[count];
     Complex!T[N] result;
-    const ok = ifftInto(input[], result[], work[]);
-    assert(ok);
+    const ok = tryIfftInto(input[], result[], work[]);
+    assert(ok == FftStatus.success);
     return result;
 }
 
@@ -1778,7 +2055,7 @@ Complex!T[] makeIfft(A, T)(ref A allocator, scope const(Complex!T)[] input)
     const count = fftWorkspaceLength!T(input.length);
     if (count == size_t.max) return null;
     alias Z = Complex!T;
-    return allocateTransform!(ifftInto, T, Z, Z)(allocator, input, input.length, count);
+    return allocateTransform!(tryIfftInto, T, Z, Z)(allocator, input, input.length, count);
 }
 
 /++ Params:
@@ -1799,9 +2076,9 @@ Complex!T[] makeIfft(P, A, T)(ref const P plan, ref A allocator,
 {
     const n = plan.length;
     if (!n || input.length != n) return null;
-    bool execute(scope const(Complex!T)[] x, scope Complex!T[] y, scope Complex!T[] w)
+    FftStatus execute(scope const(Complex!T)[] x, scope Complex!T[] y, scope Complex!T[] w)
     {
-        return ifftInto(plan, x, y, w);
+        return tryIfftInto(plan, x, y, w);
     }
     return allocateTransform!(execute, T, Complex!T, Complex!T)(allocator, input,
         n, plan.scratchLength);
@@ -1814,23 +2091,37 @@ Complex!T[] makeIfft(P, A, T)(ref const P plan, ref A allocator,
         W = Inferred mutable complex array type or typeof(null).
         workspace = Disjoint workspace of at least rfftWorkspaceLength!T(N)
             complex elements. Holds temporary coefficients and scratch.
-    Returns: True on success. Invalid sizes or overlap return false before
-        writing. No allocation. Use a plan to reuse coefficients.
+    Returns: `void` for rfftInto. tryRfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Uses caller-provided storage.
+    Throws: rfftInto throws `FftException` on validation failure.
 +/
-bool rfftInto(T, W)(scope const(T)[] input, scope Complex!T[] output,
+void rfftInto(T, W)(scope const(T)[] input, scope Complex!T[] output,
+    scope auto ref W workspace) @safe pure
+    if (scalar!T && is(W : Complex!T[]))
+{
+    checkStatus(tryRfftInto(input, output, workspace));
+}
+
+/// ditto
+FftStatus tryRfftInto(T, W)(scope const(T)[] input, scope Complex!T[] output,
     scope auto ref W workspace) @safe pure nothrow @nogc
     if (scalar!T && is(W : Complex!T[]))
 {
     scope Complex!T[] work = workspace;
     const spec = FftRealPlan!T.requirements(input.length);
-    if (!spec.length || output.length != input.length / 2 + 1) return false;
+    if (!spec.length) return FftStatus.unsupportedLength;
+    if (output.length != input.length / 2 + 1) return FftStatus.lengthMismatch;
     const count = totalWorkspace!T(spec.tableLength, spec.forwardScratchLength);
-    if (count == size_t.max || work.length < count || !disjoint(input, output) ||
-        !disjoint(work, input) || !disjoint(work, output)) return false;
+    if (count == size_t.max) return FftStatus.unsupportedLength;
+    if (work.length < count) return FftStatus.insufficientWorkspace;
+    if (!disjoint(input, output) ||
+        !disjoint(work, input) || !disjoint(work, output)) return FftStatus.overlap;
     auto tables = work[0 .. spec.tableLength];
-    spec.initialize(tables);
-    spec.forward(tables, input, output, work[spec.tableLength .. count]);
-    return true;
+    spec.initializeUnchecked(tables);
+    scope view = FftRealPlan!T(spec, tables);
+    view.forward(input, output, work[spec.tableLength .. count]);
+    return FftStatus.success;
 }
 
 ///
@@ -1839,7 +2130,7 @@ bool rfftInto(T, W)(scope const(T)[] input, scope Complex!T[] output,
     double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
     Sample[5] bins;
     Sample[rfftWorkspaceLength!double(8)] work;
-    assert(rfftInto(x, bins, work));
+    assert(tryRfftInto(x, bins, work) == FftStatus.success);
     assert(bins[0] == Sample(36, 0));
 }
 
@@ -1847,15 +2138,25 @@ bool rfftInto(T, W)(scope const(T)[] input, scope Complex!T[] output,
         T = float or double.
         input = N real samples, preserved.
         output = Exactly N / 2 + 1 unscaled complex bins. Disjoint from input.
-    Returns: True on success, false for invalid lengths or overlap without
-        writing. Nonempty temporary storage uses the GC.
+    Returns: `void` for rfftInto. tryRfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Allocates GC workspace when needed.
+    Throws: rfftInto throws `FftException` on validation failure.
 +/
-bool rfftInto(T)(scope const(T)[] input, scope Complex!T[] output) @safe pure nothrow
+void rfftInto(T)(scope const(T)[] input, scope Complex!T[] output) @safe pure
+    if (scalar!T)
+{
+    checkStatus(tryRfftInto(input, output));
+}
+
+/// ditto
+FftStatus tryRfftInto(T)(scope const(T)[] input, scope Complex!T[] output) @safe pure nothrow
     if (scalar!T)
 {
     const count = rfftWorkspaceLength!T(input.length);
-    if (count == size_t.max || output.length != input.length / 2 + 1) return false;
-    return rfftInto(input, output, workspace!T(count));
+    if (count == size_t.max) return FftStatus.unsupportedLength;
+    if (output.length != input.length / 2 + 1) return FftStatus.lengthMismatch;
+    return tryRfftInto(input, output, workspace!T(count));
 }
 
 /++ Params:
@@ -1868,17 +2169,30 @@ bool rfftInto(T)(scope const(T)[] input, scope Complex!T[] output) @safe pure no
         scratch = Disjoint complex workspace of at least forwardScratchLength on
             a real plan or realScratchLength on a complex plan.
             Pass null for zero available elements.
-    Returns: True on success. Invalid sizes or overlap return false without
-        modifying output. No allocation.
+    Returns: `void` for rfftInto. tryRfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Uses caller-provided storage.
+    Throws: rfftInto throws `FftException` on validation failure.
 +/
-bool rfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
+void rfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
+    scope Complex!T[] output, scope auto ref W scratch) @safe pure
+    if (realCapable!(P, T) && is(W : Complex!T[]))
+{
+    checkStatus(tryRfftInto(plan, input, output, scratch));
+}
+
+/// ditto
+FftStatus tryRfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
     scope Complex!T[] output, scope auto ref W scratch) @safe pure nothrow @nogc
     if (realCapable!(P, T) && is(W : Complex!T[]))
 {
     scope Complex!T[] work = scratch;
-    if (!plan.length || input.length != plan.length || output.length != plan.length / 2 + 1 ||
-        work.length < realWork!false(plan) || !disjoint(input, output) ||
-        !disjoint(input, work) || !disjoint(output, work)) return false;
+    if (!plan.length) return FftStatus.invalidPlan;
+    if (input.length != plan.length || output.length != plan.length / 2 + 1)
+        return FftStatus.lengthMismatch;
+    if (work.length < realWork!false(plan)) return FftStatus.insufficientWorkspace;
+    if (!disjoint(input, output) || !disjoint(input, work) || !disjoint(output, work))
+        return FftStatus.overlap;
     static if (is(P == FftComplexPlan!T)) plan.forwardReal(input, output, work);
     else static if (is(P == FftRealPlan!T)) plan.forward(input, output, work);
     else static if (complexCapable!(P, T))
@@ -1886,8 +2200,12 @@ bool rfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
         scope view = FftComplexPlan!T(plan.spec, borrow(plan.tables));
         view.forwardReal(input, output, work);
     }
-    else plan.spec.forward(borrow(plan.tables), input, output, work);
-    return true;
+    else
+    {
+        scope view = FftRealPlan!T(plan.spec, borrow(plan.tables));
+        view.forward(input, output, work);
+    }
+    return FftStatus.success;
 }
 
 ///
@@ -1897,9 +2215,9 @@ bool rfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
     double[6] x = [1, 0, 1, 0, 1, 0];
     auto bins = new Sample[plan.bins];
     auto scratch = new Sample[plan.scratchLength];
-    assert(plan.rfftInto(x, bins, scratch));
+    assert(plan.tryRfftInto(x, bins, scratch) == FftStatus.success);
     assert(bins[3] == Sample(3, 0));
-    assert(plan.irfftInto(bins, x, scratch));
+    assert(plan.tryIrfftInto(bins, x, scratch) == FftStatus.success);
     assert(x[] == [1.0, 0, 1, 0, 1, 0]);
 }
 
@@ -1909,16 +2227,27 @@ bool rfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
         plan = Plan for N samples. Its coefficients are reused.
         input = N real samples, preserved.
         output = Destination for N / 2 + 1 unscaled bins. Disjoint from input.
-    Returns: True on success. Invalid sizes or overlap return false without
-        modifying output. Allocates GC scratch when needed.
+    Returns: `void` for rfftInto. tryRfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Allocates GC workspace when needed.
+    Throws: rfftInto throws `FftException` on validation failure.
 +/
-bool rfftInto(P, T)(ref const P plan, scope const(T)[] input,
+void rfftInto(P, T)(ref const P plan, scope const(T)[] input,
+    scope Complex!T[] output) @safe pure
+    if (realCapable!(P, T))
+{
+    checkStatus(tryRfftInto(plan, input, output));
+}
+
+/// ditto
+FftStatus tryRfftInto(P, T)(ref const P plan, scope const(T)[] input,
     scope Complex!T[] output) @safe pure nothrow
     if (realCapable!(P, T))
 {
-    if (!plan.length || input.length != plan.length || output.length != plan.length / 2 + 1)
-        return false;
-    return rfftInto(plan, input, output, workspace!T(realWork!false(plan)));
+    if (!plan.length) return FftStatus.invalidPlan;
+    if (input.length != plan.length || output.length != plan.length / 2 + 1)
+        return FftStatus.lengthMismatch;
+    return tryRfftInto(plan, input, output, workspace!T(realWork!false(plan)));
 }
 
 /++ Params:
@@ -1934,7 +2263,7 @@ Complex!T[] rfft(P, T)(ref const P plan, scope const(T)[] input) @safe
 {
     enforce(plan.length && input.length == plan.length, "Incorrect rfft input length");
     auto output = new Complex!T[plan.length / 2 + 1];
-    enforce(rfftInto(plan, input, output), "Invalid rfft buffers");
+    rfftInto(plan, input, output);
     return output;
 }
 
@@ -1955,7 +2284,7 @@ auto rfft(P, T, size_t N)(ref const P plan, scope auto ref const(T)[N] input) @s
         enum count = FftComplexPlan!T.requirements(N).realScratchLength;
     else
         enum count = FftRealPlan!T.requirements(N).forwardScratchLength;
-    return preparedResult!(rfftInto, Complex!T[N / 2 + 1], T, N, count)(plan, input[]);
+    return preparedResult!(tryRfftInto, Complex!T[N / 2 + 1], T, N, count)(plan, input[]);
 }
 
 /++ Params:
@@ -1988,8 +2317,8 @@ auto rfft(T, size_t N)(scope auto ref const(T)[N] input) @safe pure nothrow
     else
         auto work = new Complex!T[count];
     Complex!T[N / 2 + 1] result;
-    const ok = rfftInto(input[], result[], work[]);
-    assert(ok);
+    const ok = tryRfftInto(input[], result[], work[]);
+    assert(ok == FftStatus.success);
     return result;
 }
 
@@ -2017,7 +2346,7 @@ Complex!T[] makeRfft(A, T)(ref A allocator, scope const(T)[] input)
 {
     const count = rfftWorkspaceLength!T(input.length);
     if (count == size_t.max) return null;
-    return allocateTransform!(rfftInto, T, T, Complex!T)(allocator, input, input.length / 2 + 1, count);
+    return allocateTransform!(tryRfftInto, T, T, Complex!T)(allocator, input, input.length / 2 + 1, count);
 }
 
 /++ Params:
@@ -2038,9 +2367,9 @@ Complex!T[] makeRfft(P, A, T)(ref const P plan, ref A allocator,
 {
     const n = plan.length;
     if (!n || input.length != n) return null;
-    bool execute(scope const(T)[] x, scope Complex!T[] y, scope Complex!T[] w)
+    FftStatus execute(scope const(T)[] x, scope Complex!T[] y, scope Complex!T[] w)
     {
-        return rfftInto(plan, x, y, w);
+        return tryRfftInto(plan, x, y, w);
     }
     return allocateTransform!(execute, T, T, Complex!T)(allocator, input,
         n / 2 + 1, realWork!false(plan));
@@ -2053,38 +2382,62 @@ Complex!T[] makeRfft(P, A, T)(ref const P plan, ref A allocator,
         W = Inferred mutable complex array type or typeof(null).
         workspace = Disjoint workspace of at least irfftWorkspaceLength!T(N)
             complex elements. Holds temporary coefficients and scratch.
-    Returns: True on success. Invalid sizes or overlap return false before
-        writing. No allocation. Use a plan to reuse coefficients.
+    Returns: `void` for irfftInto. tryIrfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Uses caller-provided storage.
+    Throws: irfftInto throws `FftException` on validation failure.
 +/
-bool irfftInto(T, W)(scope const(Complex!T)[] input, scope T[] output,
+void irfftInto(T, W)(scope const(Complex!T)[] input, scope T[] output,
+    scope auto ref W workspace) @safe pure
+    if (scalar!T && is(W : Complex!T[]))
+{
+    checkStatus(tryIrfftInto(input, output, workspace));
+}
+
+/// ditto
+FftStatus tryIrfftInto(T, W)(scope const(Complex!T)[] input, scope T[] output,
     scope auto ref W workspace) @safe pure nothrow @nogc
     if (scalar!T && is(W : Complex!T[]))
 {
     scope Complex!T[] work = workspace;
     const spec = FftRealPlan!T.requirements(output.length);
-    if (!spec.length || input.length != output.length / 2 + 1) return false;
+    if (!spec.length) return FftStatus.unsupportedLength;
+    if (input.length != output.length / 2 + 1) return FftStatus.lengthMismatch;
     const count = totalWorkspace!T(spec.tableLength, spec.scratchLength);
-    if (count == size_t.max || work.length < count || !disjoint(input, output) ||
-        !disjoint(work, input) || !disjoint(work, output)) return false;
+    if (count == size_t.max) return FftStatus.unsupportedLength;
+    if (work.length < count) return FftStatus.insufficientWorkspace;
+    if (!disjoint(input, output) ||
+        !disjoint(work, input) || !disjoint(work, output)) return FftStatus.overlap;
     auto tables = work[0 .. spec.tableLength];
-    spec.initialize(tables);
-    spec.inverse(tables, input, output, work[spec.tableLength .. count]);
-    return true;
+    spec.initializeUnchecked(tables);
+    scope view = FftRealPlan!T(spec, tables);
+    view.inverse(input, output, work[spec.tableLength .. count]);
+    return FftStatus.success;
 }
 
 /++ Params:
         T = float or double.
         input = N / 2 + 1 nonnegative bins, preserved.
         output = Exactly N normalized real samples. Disjoint from input.
-    Returns: True on success, false for invalid lengths or overlap without
-        writing. Nonempty temporary storage uses the GC.
+    Returns: `void` for irfftInto. tryIrfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Allocates GC workspace when needed.
+    Throws: irfftInto throws `FftException` on validation failure.
 +/
-bool irfftInto(T)(scope const(Complex!T)[] input, scope T[] output) @safe pure nothrow
+void irfftInto(T)(scope const(Complex!T)[] input, scope T[] output) @safe pure
+    if (scalar!T)
+{
+    checkStatus(tryIrfftInto(input, output));
+}
+
+/// ditto
+FftStatus tryIrfftInto(T)(scope const(Complex!T)[] input, scope T[] output) @safe pure nothrow
     if (scalar!T)
 {
     const count = irfftWorkspaceLength!T(output.length);
-    if (count == size_t.max || input.length != output.length / 2 + 1) return false;
-    return irfftInto(input, output, workspace!T(count));
+    if (count == size_t.max) return FftStatus.unsupportedLength;
+    if (input.length != output.length / 2 + 1) return FftStatus.lengthMismatch;
+    return tryIrfftInto(input, output, workspace!T(count));
 }
 
 /++ Params:
@@ -2097,17 +2450,30 @@ bool irfftInto(T)(scope const(Complex!T)[] input, scope T[] output) @safe pure n
         scratch = Disjoint complex workspace of at least scratchLength on
             a real plan or realScratchLength on a complex plan.
             Pass null for zero available elements.
-    Returns: True on success. Invalid sizes or overlap return false without
-        modifying output. No allocation.
+    Returns: `void` for irfftInto. tryIrfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Uses caller-provided storage.
+    Throws: irfftInto throws `FftException` on validation failure.
 +/
-bool irfftInto(P, T, W)(ref const P plan, scope const(Complex!T)[] input,
+void irfftInto(P, T, W)(ref const P plan, scope const(Complex!T)[] input,
+    scope T[] output, scope auto ref W scratch) @safe pure
+    if (realCapable!(P, T) && is(W : Complex!T[]))
+{
+    checkStatus(tryIrfftInto(plan, input, output, scratch));
+}
+
+/// ditto
+FftStatus tryIrfftInto(P, T, W)(ref const P plan, scope const(Complex!T)[] input,
     scope T[] output, scope auto ref W scratch) @safe pure nothrow @nogc
     if (realCapable!(P, T) && is(W : Complex!T[]))
 {
     scope Complex!T[] work = scratch;
-    if (!plan.length || input.length != plan.length / 2 + 1 || output.length != plan.length ||
-        work.length < realWork!true(plan) || !disjoint(input, output) ||
-        !disjoint(input, work) || !disjoint(output, work)) return false;
+    if (!plan.length) return FftStatus.invalidPlan;
+    if (input.length != plan.length / 2 + 1 || output.length != plan.length)
+        return FftStatus.lengthMismatch;
+    if (work.length < realWork!true(plan)) return FftStatus.insufficientWorkspace;
+    if (!disjoint(input, output) || !disjoint(input, work) || !disjoint(output, work))
+        return FftStatus.overlap;
     static if (is(P == FftComplexPlan!T)) plan.inverseReal(input, output, work);
     else static if (is(P == FftRealPlan!T)) plan.inverse(input, output, work);
     else static if (complexCapable!(P, T))
@@ -2115,8 +2481,12 @@ bool irfftInto(P, T, W)(ref const P plan, scope const(Complex!T)[] input,
         scope view = FftComplexPlan!T(plan.spec, borrow(plan.tables));
         view.inverseReal(input, output, work);
     }
-    else plan.spec.inverse(borrow(plan.tables), input, output, work);
-    return true;
+    else
+    {
+        scope view = FftRealPlan!T(plan.spec, borrow(plan.tables));
+        view.inverse(input, output, work);
+    }
+    return FftStatus.success;
 }
 
 /++ Params:
@@ -2125,16 +2495,27 @@ bool irfftInto(P, T, W)(ref const P plan, scope const(Complex!T)[] input,
         plan = Plan for N samples. Its coefficients are reused.
         input = N / 2 + 1 nonnegative bins, preserved.
         output = Destination for N normalized real samples. Disjoint from input.
-    Returns: True on success. Invalid sizes or overlap return false without
-        modifying output. Allocates GC scratch when needed.
+    Returns: `void` for irfftInto. tryIrfftInto returns
+        `FftStatus.success` or a failure code without modifying the destination.
+        Allocates GC workspace when needed.
+    Throws: irfftInto throws `FftException` on validation failure.
 +/
-bool irfftInto(P, T)(ref const P plan, scope const(Complex!T)[] input,
+void irfftInto(P, T)(ref const P plan, scope const(Complex!T)[] input,
+    scope T[] output) @safe pure
+    if (realCapable!(P, T))
+{
+    checkStatus(tryIrfftInto(plan, input, output));
+}
+
+/// ditto
+FftStatus tryIrfftInto(P, T)(ref const P plan, scope const(Complex!T)[] input,
     scope T[] output) @safe pure nothrow
     if (realCapable!(P, T))
 {
-    if (!plan.length || input.length != plan.length / 2 + 1 || output.length != plan.length)
-        return false;
-    return irfftInto(plan, input, output, workspace!T(realWork!true(plan)));
+    if (!plan.length) return FftStatus.invalidPlan;
+    if (input.length != plan.length / 2 + 1 || output.length != plan.length)
+        return FftStatus.lengthMismatch;
+    return tryIrfftInto(plan, input, output, workspace!T(realWork!true(plan)));
 }
 
 /++ Params:
@@ -2150,7 +2531,7 @@ T[] irfft(P, T)(ref const P plan, scope const(Complex!T)[] input) @safe
 {
     enforce(plan.length && input.length == plan.length / 2 + 1, "Incorrect irfft input length");
     auto output = new T[plan.length];
-    enforce(irfftInto(plan, input, output), "Invalid irfft buffers");
+    irfftInto(plan, input, output);
     return output;
 }
 
@@ -2172,7 +2553,7 @@ auto irfft(size_t N, P, T, size_t M)(ref const P plan, scope auto ref const(Comp
         enum count = FftComplexPlan!T.requirements(N).realScratchLength;
     else
         enum count = FftRealPlan!T.requirements(N).scratchLength;
-    return preparedResult!(irfftInto, T[N], T, N, count)(plan, input[]);
+    return preparedResult!(tryIrfftInto, T[N], T, N, count)(plan, input[]);
 }
 
 /++ Params:
@@ -2209,8 +2590,8 @@ auto irfft(size_t N, T, size_t M)(scope auto ref const(Complex!T)[M] input) @saf
     else
         auto work = new Complex!T[count];
     T[N] result;
-    const ok = irfftInto(input[], result[], work[]);
-    assert(ok);
+    const ok = tryIrfftInto(input[], result[], work[]);
+    assert(ok == FftStatus.success);
     return result;
 }
 
@@ -2242,7 +2623,7 @@ T[] makeIrfft(A, T)(ref A allocator, scope const(Complex!T)[] input, size_t n)
 {
     const count = irfftWorkspaceLength!T(n);
     if (count == size_t.max || input.length != n / 2 + 1) return null;
-    return allocateTransform!(irfftInto, T, Complex!T, T)(allocator, input, n, count);
+    return allocateTransform!(tryIrfftInto, T, Complex!T, T)(allocator, input, n, count);
 }
 
 /++ Params:
@@ -2263,9 +2644,9 @@ T[] makeIrfft(P, A, T)(ref const P plan, ref A allocator,
 {
     const n = plan.length;
     if (!n || input.length != n / 2 + 1) return null;
-    bool execute(scope const(Complex!T)[] x, scope T[] y, scope Complex!T[] w)
+    FftStatus execute(scope const(Complex!T)[] x, scope T[] y, scope Complex!T[] w)
     {
-        return irfftInto(plan, x, y, w);
+        return tryIrfftInto(plan, x, y, w);
     }
     return allocateTransform!(execute, T, Complex!T, T)(allocator, input,
         n, realWork!true(plan));
@@ -2291,7 +2672,7 @@ T[] makeIrfft(P, A, T)(ref const P plan, ref A allocator,
         auto x = new Sample[n];
         foreach (i, ref z; x) z = Sample(i % 5 - 2.0, i % 7 - 3.0);
         auto original = x.dup;
-        assert(plan.fftInto(x, x, null));
+        assert(plan.tryFftInto(x, x, null) == FftStatus.success);
         foreach (k, actual; x)
         {
             auto expected = Sample(0, 0);
@@ -2303,7 +2684,7 @@ T[] makeIrfft(P, A, T)(ref const P plan, ref A allocator,
             assert(abs(actual.re - expected.re) < 1e-10);
             assert(abs(actual.im - expected.im) < 1e-10);
         }
-        assert(plan.ifftInto(x, x, null));
+        assert(plan.tryIfftInto(x, x, null) == FftStatus.success);
         foreach (i, z; x)
         {
             assert(abs(z.re - original[i].re) < 1e-12);
@@ -2320,6 +2701,6 @@ T[] makeIrfft(P, A, T)(ref const P plan, ref A allocator,
     x[] = Sample(0, 0);
     x[1] = Sample(1, 0);
     auto plan = FftComplexPlan!double(8);
-    assert(plan.fftInto(x[], x[], null));
+    assert(plan.tryFftInto(x[], x[], null) == FftStatus.success);
     foreach (z; x) assert(abs(z.re * z.re + z.im * z.im - 1) < 1e-14);
 }

@@ -1,5 +1,6 @@
 // Compare every forward bin with a direct DFT, then check normalized inversion.
 import dfft;
+import std.exception : enforce;
 import std.algorithm : max;
 import std.complex : Complex, abs;
 import std.format : format;
@@ -16,8 +17,8 @@ private void check(T)() @safe
         const r = FftRealPlan!T.requirements(n);
         const c = FftComplexPlan!T.requirements(n);
         auto rt = new Z[r.tableLength], ct = new Z[c.tableLength];
-        r.initialize(rt);
-        c.initialize(ct);
+        enforce(r.initialize(rt));
+        enforce(c.initialize(ct));
         auto rw = new Z[r.scratchLength], cw = new Z[c.scratchLength];
         auto samples = new T[n], data = new Z[n], bins = new Z[r.bins];
         auto phase = new Sample[n];
@@ -29,8 +30,8 @@ private void check(T)() @safe
             phase[i] = Sample(cos(angle), -sin(angle));
         }
         auto original = data.dup;
-        r.forward(rt, samples, bins, rw[0 .. r.forwardScratchLength]);
-        c.forward(ct, data, cw);
+        enforce(r.tryRfftInto(rt, samples, bins, rw[0 .. r.forwardScratchLength]) == FftStatus.success);
+        enforce(c.tryFftInto(ct, data, data, cw) == FftStatus.success);
         foreach (k; 0 .. n)
         {
             // Tabulate one period to avoid trigonometry in the quadratic loop.
@@ -51,8 +52,8 @@ private void check(T)() @safe
             verify(complexSum, data[k]);
             if (k < bins.length) verify(realSum, bins[k]);
         }
-        r.inverse(rt, bins, samples, rw);
-        c.inverse(ct, data, cw);
+        enforce(r.tryIrfftInto(rt, bins, samples, rw) == FftStatus.success);
+        enforce(c.tryIfftInto(ct, data, data, cw) == FftStatus.success);
         foreach (i, z; original)
         {
             const realError = abs(samples[i] - z.re);

@@ -18,8 +18,8 @@ private void process(ref const FftRealPlan!double plan, scope double[] samples,
     {
         samples[] = 0;
         samples[shift] = 1;
-        if (!plan.rfftInto(samples, bins, scratch)) assert(0, "Invalid FFT buffers");
-        if (!plan.irfftInto(bins, samples, scratch)) assert(0, "Invalid FFT buffers");
+        if (plan.tryRfftInto(samples, bins, scratch) != FftStatus.success) assert(0, "Invalid FFT buffers");
+        if (plan.tryIrfftInto(bins, samples, scratch) != FftStatus.success) assert(0, "Invalid FFT buffers");
         foreach (i, v; samples) assert(abs(v - (i == shift)) < 1e-12);
     }
 }

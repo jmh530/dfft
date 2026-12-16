@@ -41,7 +41,8 @@ private auto transform(alias execute, O, T, I)(scope const(I)[] input,
     {
         output = RCArray!O(length);
         auto work = RCArray!(Complex!T)(count);
-        if (!execute(input, output[], work[])) output = typeof(output).init;
+        if (execute(input, output[], work[]) != FftStatus.success)
+            output = typeof(output).init;
     }
     return output;
 }
@@ -58,7 +59,7 @@ auto rcFft(A)(scope auto ref A input) @safe @nogc
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = fftWorkspaceLength!T(x.length);
-    return transform!(dfft.fftInto, Complex!T, T)(x,
+    return transform!(dfft.tryFftInto, Complex!T, T)(x,
         x.length, count);
 }
 
@@ -76,10 +77,10 @@ auto rcFft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
-    bool execute(scope const(Complex!T)[] a, scope Complex!T[] b, scope Complex!T[] w)
+    FftStatus execute(scope const(Complex!T)[] a, scope Complex!T[] b, scope Complex!T[] w)
         @safe @nogc
     {
-        return dfft.fftInto(plan, a, b, w);
+        return dfft.tryFftInto(plan, a, b, w);
     }
     const count = plan.scratchLength;
     return transform!(execute, Complex!T, T)(x,
@@ -98,7 +99,7 @@ auto rcIfft(A)(scope auto ref A input) @safe @nogc
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = fftWorkspaceLength!T(x.length);
-    return transform!(dfft.ifftInto, Complex!T, T)(x,
+    return transform!(dfft.tryIfftInto, Complex!T, T)(x,
         x.length, count);
 }
 
@@ -116,10 +117,10 @@ auto rcIfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
-    bool execute(scope const(Complex!T)[] a, scope Complex!T[] b, scope Complex!T[] w)
+    FftStatus execute(scope const(Complex!T)[] a, scope Complex!T[] b, scope Complex!T[] w)
         @safe @nogc
     {
-        return dfft.ifftInto(plan, a, b, w);
+        return dfft.tryIfftInto(plan, a, b, w);
     }
     const count = plan.scratchLength;
     return transform!(execute, Complex!T, T)(x,
@@ -138,7 +139,7 @@ auto rcRfft(A)(scope auto ref A input) @safe @nogc
     scope x = vector(input);
     alias T = Unqual!(typeof(x[0]));
     const count = rfftWorkspaceLength!T(x.length);
-    return transform!(dfft.rfftInto, Complex!T, T)(x,
+    return transform!(dfft.tryRfftInto, Complex!T, T)(x,
         x.length / 2 + 1, count);
 }
 
@@ -156,10 +157,10 @@ auto rcRfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
 {
     scope x = vector(input);
     alias T = Unqual!(typeof(x[0]));
-    bool execute(scope const(T)[] a, scope Complex!T[] b, scope Complex!T[] w)
+    FftStatus execute(scope const(T)[] a, scope Complex!T[] b, scope Complex!T[] w)
         @safe @nogc
     {
-        return dfft.rfftInto(plan, a, b, w);
+        return dfft.tryRfftInto(plan, a, b, w);
     }
     static if (__traits(hasMember, P, "realScratchLength")) const count = plan.realScratchLength;
     else const count = plan.forwardScratchLength;
@@ -180,7 +181,7 @@ auto rcIrfft(A)(scope auto ref A input, size_t n) @safe @nogc
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = irfftWorkspaceLength!T(n);
-    return transform!(dfft.irfftInto, T, T)(x,
+    return transform!(dfft.tryIrfftInto, T, T)(x,
         x.length == n / 2 + 1 ? n : 0, count);
 }
 
@@ -198,10 +199,10 @@ auto rcIrfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
-    bool execute(scope const(Complex!T)[] a, scope T[] b, scope Complex!T[] w)
+    FftStatus execute(scope const(Complex!T)[] a, scope T[] b, scope Complex!T[] w)
         @safe @nogc
     {
-        return dfft.irfftInto(plan, a, b, w);
+        return dfft.tryIrfftInto(plan, a, b, w);
     }
     static if (__traits(hasMember, P, "realScratchLength")) const count = plan.realScratchLength;
     else const count = plan.scratchLength;
@@ -225,7 +226,8 @@ private template isVector(A)
 
 private enum buffer(A) = isArray!A || isVector!A;
 
-private template Operations(alias operation, alias allocate, alias execute, bool inverseReal = false)
+private template Operations(alias operation, alias allocate, alias execute, alias attempt,
+    bool inverseReal = false)
 {
     static if (inverseReal)
     {
@@ -327,15 +329,25 @@ private template Operations(alias operation, alias allocate, alias execute, bool
                 rfftInto. Only full complex transforms allow identical input and output.
             work = Disjoint complex workspace for tables and scratch. Omit to
                 use the GC, or pass null for zero available elements.
-        Returns: True on success. Invalid sizes and prohibited overlap return
-            false before writing.
+        Returns: The ordinary call returns void. The try variant returns
+            FftStatus.success or a failure code without writing.
+        Throws: The ordinary call throws FftException for invalid buffers.
     +/
-    bool into(A, B, W...)(scope auto ref A input, scope auto ref B output,
+    void into(A, B, W...)(scope auto ref A input, scope auto ref B output,
         scope auto ref W work)
         if (accepts!(A, B, W))
     {
         static if (!W.length) return execute(vector(input), vector(output));
         else return execute(vector(input), vector(output), vector(work[0]));
+    }
+
+    /// ditto
+    FftStatus tryInto(A, B, W...)(scope auto ref A input, scope auto ref B output,
+        scope auto ref W work)
+        if (accepts!(A, B, W))
+    {
+        static if (!W.length) return attempt(vector(input), vector(output));
+        else return attempt(vector(input), vector(output), vector(work[0]));
     }
 
     /++ Params:
@@ -348,15 +360,25 @@ private template Operations(alias operation, alias allocate, alias execute, bool
                 rfftInto. Only full complex transforms allow identical input and output.
             work = Disjoint complex scratch. Omit to use the GC, or pass null
                 for zero available elements.
-        Returns: True on success. Invalid sizes and prohibited overlap return
-            false before writing.
+        Returns: The ordinary call returns void. The try variant returns
+            FftStatus.success or a failure code without writing.
+        Throws: The ordinary call throws FftException for invalid buffers.
     +/
-    bool preparedInto(P, A, B, W...)(ref const P plan, scope auto ref A input,
+    void preparedInto(P, A, B, W...)(ref const P plan, scope auto ref A input,
         scope auto ref B output, scope auto ref W work)
         if (__traits(hasMember, P, "scratchLength") && accepts!(A, B, W))
     {
         static if (!W.length) return execute(plan, vector(input), vector(output));
         else return execute(plan, vector(input), vector(output), vector(work[0]));
+    }
+
+    /// ditto
+    FftStatus tryPreparedInto(P, A, B, W...)(ref const P plan, scope auto ref A input,
+        scope auto ref B output, scope auto ref W work)
+        if (__traits(hasMember, P, "scratchLength") && accepts!(A, B, W))
+    {
+        static if (!W.length) return attempt(plan, vector(input), vector(output));
+        else return attempt(plan, vector(input), vector(output), vector(work[0]));
     }
 
     private enum accepts(A, B, W...) = buffer!A && buffer!B &&
@@ -366,34 +388,42 @@ private template Operations(alias operation, alias allocate, alias execute, bool
 
 // Alias each overload separately so imports of dfft and dfft_mir merge
 // without hiding or duplicating the native operations.
-private alias FftOps = Operations!(dfft.fft, dfft.makeFft, dfft.fftInto);
+private alias FftOps = Operations!(dfft.fft, dfft.makeFft, dfft.fftInto, dfft.tryFftInto);
 alias fft = FftOps.result;
 alias fft = FftOps.preparedResult;
 alias makeFft = FftOps.make;
 alias makeFft = FftOps.preparedMake;
 alias fftInto = FftOps.into;
 alias fftInto = FftOps.preparedInto;
+alias tryFftInto = FftOps.tryInto;
+alias tryFftInto = FftOps.tryPreparedInto;
 
-private alias IfftOps = Operations!(dfft.ifft, dfft.makeIfft, dfft.ifftInto);
+private alias IfftOps = Operations!(dfft.ifft, dfft.makeIfft, dfft.ifftInto, dfft.tryIfftInto);
 alias ifft = IfftOps.result;
 alias ifft = IfftOps.preparedResult;
 alias makeIfft = IfftOps.make;
 alias makeIfft = IfftOps.preparedMake;
 alias ifftInto = IfftOps.into;
 alias ifftInto = IfftOps.preparedInto;
+alias tryIfftInto = IfftOps.tryInto;
+alias tryIfftInto = IfftOps.tryPreparedInto;
 
-private alias RfftOps = Operations!(dfft.rfft, dfft.makeRfft, dfft.rfftInto);
+private alias RfftOps = Operations!(dfft.rfft, dfft.makeRfft, dfft.rfftInto, dfft.tryRfftInto);
 alias rfft = RfftOps.result;
 alias rfft = RfftOps.preparedResult;
 alias makeRfft = RfftOps.make;
 alias makeRfft = RfftOps.preparedMake;
 alias rfftInto = RfftOps.into;
 alias rfftInto = RfftOps.preparedInto;
+alias tryRfftInto = RfftOps.tryInto;
+alias tryRfftInto = RfftOps.tryPreparedInto;
 
-private alias IrfftOps = Operations!(dfft.irfft, dfft.makeIrfft, dfft.irfftInto, true);
+private alias IrfftOps = Operations!(dfft.irfft, dfft.makeIrfft, dfft.irfftInto, dfft.tryIrfftInto, true);
 alias irfft = IrfftOps.result;
 alias irfft = IrfftOps.preparedResult;
 alias makeIrfft = IrfftOps.make;
 alias makeIrfft = IrfftOps.preparedMake;
 alias irfftInto = IrfftOps.into;
 alias irfftInto = IrfftOps.preparedInto;
+alias tryIrfftInto = IrfftOps.tryInto;
+alias tryIrfftInto = IrfftOps.tryPreparedInto;
