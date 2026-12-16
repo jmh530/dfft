@@ -5,7 +5,7 @@ import std.math : abs;
 
 private bool run(size_t n) @system nothrow @nogc
 {
-    const layout = GeneralRealPlan!double.requirements(n);
+    const layout = FftRealPlan!double.requirements(n);
     if (!layout.length) return false;
 
     // Each count fits its own allocation. Zero tables or scratch are valid.
@@ -27,7 +27,7 @@ private bool run(size_t n) @system nothrow @nogc
     return true;
 }
 
-private void process(RealLayout!double layout, scope double[] samples,
+private void process(FftRealSpec!double layout, scope double[] samples,
     scope Sample[] bins, scope Sample[] tables, scope Sample[] scratch)
     @safe pure nothrow @nogc
 {

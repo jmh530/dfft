@@ -6,7 +6,7 @@ import std.experimental.allocator.building_blocks.region : InSituRegion;
 import std.experimental.allocator.mallocator : Mallocator;
 import std.math : abs;
 
-private void transform(ComplexLayout!double layout, scope Sample[] tables,
+private void transform(FftComplexSpec!double layout, scope Sample[] tables,
     scope Sample[] buffer, scope Sample[] scratch) @safe pure nothrow @nogc
 {
     layout.initialize(tables);
@@ -25,7 +25,7 @@ private void transform(ComplexLayout!double layout, scope Sample[] tables,
 }
 
 // Release in reverse order so a stack allocator can reclaim each slice.
-private bool withAllocator(A)(ref A alloc, ComplexLayout!double layout) @system @nogc
+private bool withAllocator(A)(ref A alloc, FftComplexSpec!double layout) @system @nogc
 {
     auto tables = alloc.makeArray!Sample(layout.tableLength);
     if (tables.length != layout.tableLength) return false;
@@ -41,7 +41,7 @@ private bool withAllocator(A)(ref A alloc, ComplexLayout!double layout) @system 
 }
 
 // A combined allocation needs its own size check, even when each slice fits.
-private bool withMalloc(ComplexLayout!double layout) @system nothrow @nogc
+private bool withMalloc(FftComplexSpec!double layout) @system nothrow @nogc
 {
     enum limit = size_t.max / Sample.sizeof;
     if (layout.tableLength > limit - layout.length) return false;
@@ -60,14 +60,14 @@ int main() @system @nogc
     // Seven samples need three arrays of seven. Exhaust the region on
     // scratch, then reuse the entire region for three arrays of five.
     InSituRegion!(15 * Sample.sizeof, Sample.alignof) small;
-    if (withAllocator(small, GeneralPlan!double.requirements(7))
-        || !withAllocator(small, GeneralPlan!double.requirements(5)))
+    if (withAllocator(small, FftComplexPlan!double.requirements(7))
+        || !withAllocator(small, FftComplexPlan!double.requirements(5)))
         return 1;
 
     InSituRegion!16384 arena;
     foreach (n; [1, 7, 16, 17, 97, 240])
     {
-        const layout = GeneralPlan!double.requirements(n);
+        const layout = FftComplexPlan!double.requirements(n);
         if (!layout.length || !withAllocator(arena, layout)
             || !withAllocator(Mallocator.instance, layout) || !withMalloc(layout))
             return 1;

@@ -5,8 +5,8 @@ import std.math : abs;
 
 void main()
 {
-    immutable plan = FftPlan(1024);
-    immutable rp = RealPlan!double(1024);
+    immutable plan = FftComplexPlan!double(1024);
+    immutable rp = FftRealPlan!double(1024);
     void worker() @safe
     {
         Sample[1024] buf;
@@ -16,13 +16,13 @@ void main()
         {
             x[] = 0;
             x[j] = 1;
-            rp.forward(x[], bins[]);
-            rp.inverse(bins[], x[], buf[]);
+            if (!rp.rfftInto(x[], bins[], null)) assert(0, "Invalid FFT buffers");
+            if (!rp.irfftInto(bins[], x[], buf[])) assert(0, "Invalid FFT buffers");
             assert(abs(x[j] - 1) < 1e-13);
             buf[] = Sample(0, 0);
             buf[j] = Sample(1, 0);
-            plan.forward(buf[]);
-            plan.inverse(buf[]);
+            if (!plan.fftInto(buf[], buf[], null)) assert(0, "Invalid FFT buffers");
+            if (!plan.ifftInto(buf[], buf[], null)) assert(0, "Invalid FFT buffers");
             assert(abs(buf[j].re - 1) < 1e-13);
         }
     }

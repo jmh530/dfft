@@ -13,7 +13,7 @@ void main() @safe
     // A shorter transform can need more workspace than a power of two.
     foreach (n; lengths)
     {
-        const layout = GeneralRealPlan!float.requirements(n);
+        const layout = FftRealPlan!float.requirements(n);
         assert(layout.length);
         sampleCount = max(sampleCount, n);
         tableCount = max(tableCount, layout.tableLength);
@@ -26,10 +26,10 @@ void main() @safe
     auto bins = new Bin[binCount];
     auto scratch = new Bin[scratchCount];
     foreach (n; lengths)
-        process(GeneralRealPlan!float.requirements(n), samples, tables, bins, scratch);
+        process(FftRealPlan!float.requirements(n), samples, tables, bins, scratch);
 }
 
-private void process(RealLayout!float layout, scope float[] samples,
+private void process(FftRealSpec!float layout, scope float[] samples,
     scope Bin[] tables, scope Bin[] bins, scope Bin[] scratch)
     @safe pure nothrow @nogc
 {

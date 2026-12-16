@@ -3,12 +3,12 @@ import dfft;
 import std.math : PI, abs, cos;
 
 // Rectangular window, no mean removal. The frequency of bin k is k*rate/n Hz.
-private void periodogram(ref const GeneralRealPlan!double plan,
+private void periodogram(ref const FftRealPlan!double plan,
     scope const(double)[] samples, double rate, scope Sample[] bins,
     scope Sample[] scratch, scope double[] density) @safe pure nothrow @nogc
 in (rate > 0 && density.length == plan.bins)
 {
-    plan.forward(samples, bins, scratch);
+    if (!plan.rfftInto(samples, bins, scratch)) assert(0, "Invalid FFT buffers");
     foreach (k, z; bins)
     {
         // DC and an even-length Nyquist bin have no negative-frequency partner.
@@ -22,7 +22,7 @@ void main() @safe
     enum rate = 120.0;
     foreach (n; [15, 16, 22, 23])
     {
-        auto plan = GeneralRealPlan!double(n);
+        auto plan = FftRealPlan!double(n);
         auto samples = new double[n];
         auto bins = new Sample[plan.bins];
         auto scratch = new Sample[plan.forwardScratchLength];

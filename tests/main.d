@@ -16,7 +16,7 @@ void main() {}
     {
         size_t n = 1;
         while (n < 2 * half) n *= 2;
-        auto plan = FftPlan(n);
+        auto plan = FftComplexPlan!double(n);
         auto x = new double[8 * half];
         foreach (i, ref v; x) v = (i * 37 % 101) / 100.0 - 0.4;
         auto buffer = new Sample[n];
@@ -27,10 +27,10 @@ void main() {}
             foreach (i; 0 .. half)
                 buffer[i] = Sample(x[start + i], x[start + half + i]);
             buffer[half .. $] = Sample(0, 0);
-            plan.forwardUnordered(buffer);
+            assert(plan.fftUnordered(buffer));
             foreach (i, z; buffer) power[i].re += z.re * z.re + z.im * z.im;
         }
-        plan.inverseUnordered(power);
+        assert(plan.ifftUnordered(power));
         foreach (lag; 0 .. half)
         {
             double expected = 0;
@@ -52,7 +52,7 @@ void main() {}
         Complex!T[512] left, right, product, factor;
         foreach (n; [8, 16, 32, 64, 128, 256, 512])
         {
-            auto plan = ComplexPlan!T(n);
+            auto plan = FftComplexPlan!T(n);
             auto x = left[0 .. n], y = right[0 .. n];
             foreach (j; 0 .. n)
             {
@@ -62,10 +62,10 @@ void main() {}
             auto a = product[0 .. n], b = factor[0 .. n];
             a[] = x[];
             b[] = y[];
-            plan.forwardUnordered(a);
-            plan.forwardUnordered(b);
+            assert(plan.fftUnordered(a));
+            assert(plan.fftUnordered(b));
             foreach (j, ref z; a) z *= b[j];
-            plan.inverseUnordered(a);
+            assert(plan.ifftUnordered(a));
             foreach (k; 0 .. n)
             {
                 auto expected = Sample(0, 0);
@@ -90,18 +90,18 @@ private Wide direct(T)(const(Complex!T)[] x, size_t k, bool inverse) @safe
 }
 
 // Force inference of every native execution path under downstream attributes.
-private void exercise(T)(ref const ComplexPlan!T plan, ref const RealPlan!T rp,
+private void exercise(T)(ref const FftComplexPlan!T plan, ref const FftRealPlan!T rp,
     scope Complex!T[] a, scope Complex!T[] b, scope T[] x)
     @safe pure nothrow @nogc
 {
-    plan.forward(a);
-    plan.inverse(a);
-    plan.forward(a, b);
-    plan.inverse(b, a);
-    plan.forwardUnordered(a);
-    plan.inverseUnordered(a);
-    rp.forward(x, a[0 .. rp.bins]);
-    rp.inverse(a[0 .. rp.bins], x, b);
+    assert(plan.fftInto(a, a, null));
+    assert(plan.ifftInto(a, a, null));
+    assert(plan.fftInto(a, b, null));
+    assert(plan.ifftInto(b, a, null));
+    assert(plan.fftUnordered(a));
+    assert(plan.ifftUnordered(a));
+    assert(rp.rfftInto(x, a[0 .. rp.bins], null));
+    assert(rp.irfftInto(a[0 .. rp.bins], x, b));
 }
 
 private void validate(T)() @safe
@@ -116,8 +116,8 @@ private void validate(T)() @safe
     auto scratch = new Z[32768];
     foreach (n; [1, 2, 4, 8, 16, 32, 64, 128, 256, 1024, 16384, 65536, 8])
     {
-        auto plan = ComplexPlan!T(n);
-        auto rp = RealPlan!T(n);
+        auto plan = FftComplexPlan!T(n);
+        auto rp = FftRealPlan!T(n);
         auto a = new Z[n], b = new Z[n];
         auto x = new T[n];
         const tol = 12 * T.epsilon * (1 + log2(real(n)));
@@ -140,21 +140,21 @@ private void validate(T)() @safe
             }
             auto original = a.dup;
             auto copy = plan;
-            copy.forward(a, b);
+            assert(copy.fftInto(a, b, null));
             assert(a == original);
-            plan.forward(a);
+            assert(plan.fftInto(a, a, null));
             assert(a == b && b == fft(original));
-            auto inv = inverseFft(original);
+            auto inv = ifft(original);
             auto y = rfft(x);
             assert(y[0].im == 0 && y[$-1].im == 0);
             auto full = new Z[n];
             foreach (i, v; x) full[i] = Z(v, 0);
-            plan.forward(full);
+            assert(plan.fftInto(full, full, null));
             auto saved = y.dup;
             auto restored = new T[n];
-            rp.inverse(y, restored, scratch);
+            assert(rp.irfftInto(y, restored, scratch));
             assert(y == saved && restored == irfft(y, n));
-            plan.inverse(a);
+            assert(plan.ifftInto(a, a, null));
             real scale = 0;
             foreach (v; original) scale = max(scale, abs(real(v.re)), abs(real(v.im)));
             if (scale == 0) scale = 1;
@@ -204,26 +204,26 @@ private enum Kind { random, tone, constant, alternating, sparse, large, small }
     validate!double();
 }
 
-// Catching contract failures requires @system in this test.
-@system unittest
+// Invalid sizes and overlap are reported without writing to the destination.
+@safe unittest
 {
     import std.exception : assertThrown;
-    import core.exception : AssertError;
-    static assert(!__traits(compiles, ComplexPlan!int(2)));
-    assert(!FftPlan.supports(size_t.max));
-    assertThrown(RealPlan!float(3));
+
+    static assert(!__traits(compiles, FftComplexPlan!int(2)));
+    assert(!FftComplexPlan!double.supports(size_t.max));
+    assert(FftRealPlan!float(3).length == 3);
     assertThrown(irfft([Sample(0, 0)], 2));
-    auto p = FftPlan(4);
-    auto r = RealPlan!double(4);
+    auto p = FftComplexPlan!double(4);
+    auto r = FftRealPlan!double(4);
     Sample[8] b;
     double[4] x;
     version (assert)
     {
-        assertThrown!AssertError(p.forward(b[]));
-        assertThrown!AssertError(p.inverse(b[0 .. 4], b[1 .. 5]));
-        assertThrown!AssertError(r.forward(x[], b[]));
-        assertThrown!AssertError(r.inverse(b[0 .. 3], x[], b[3 .. 4]));
-        assertThrown!AssertError(r.inverse(b[0 .. 3], x[], b[1 .. 3]));
+        assert(!p.fftInto(b[], b[], null));
+        assert(!p.ifftInto(b[0 .. 4], b[1 .. 5], null));
+        assert(!r.rfftInto(x[], b[], null));
+        assert(!r.irfftInto(b[0 .. 3], x[], b[3 .. 4]));
+        assert(!r.irfftInto(b[0 .. 3], x[], b[1 .. 3]));
     }
 }
 
@@ -253,28 +253,28 @@ private enum Kind { random, tone, constant, alternating, sparse, large, small }
 @safe unittest
 {
     import core.lifetime : move;
-    auto p = FftPlan(8);
+    auto p = FftComplexPlan!double(8);
     auto copy = p;
-    p = FftPlan(4);
+    p = FftComplexPlan!double(4);
     auto moved = move(p);
     Sample[8] x;
     x[] = Sample(0, 0);
     x[1] = Sample(1, 0);
-    copy.forward(x[]);
-    copy.inverse(x[]);
+    assert(copy.fftInto(x[], x[], null));
+    assert(copy.ifftInto(x[], x[], null));
     assert(abs(x[1].re - 1) < 1e-14);
     assert(copy.length == 8 && moved.length == 4);
-    moved.forward(x[0 .. 4]);
+    assert(moved.fftInto(x[0 .. 4], x[0 .. 4], null));
     assert(abs(x[1].im + 1) < 1e-14);
 
-    auto rp = RealPlan!double(8);
+    auto rp = FftRealPlan!double(8);
     auto other = rp;
-    rp = RealPlan!double(1);
+    rp = FftRealPlan!double(1);
     double[8] a = [1, -1, 1, -1, 1, -1, 1, -1];
     Sample[5] bins;
-    other.forward(a[], bins[]);
+    assert(other.rfftInto(a[], bins[], null));
     assert(bins[4] == Sample(8, 0));
-    other.inverse(bins[], a[], x[]);
+    assert(other.irfftInto(bins[], a[], x[]));
     assert(a[1] == -1 && rp.bins == 1);
 }
 
@@ -295,14 +295,14 @@ private void generalCases(T)() @safe
                  28, 32, 35, 45, 48, 49, 64, 75, 77, 81, 96, 97, 112, 121, 125, 150, 194, 196, 210,
                  225, 240, 257, 343, 768, 1000, 1023, 2401, 3000, 7168, 8186, 8191, 8192, 10007, 3])
     {
-        auto plan = GeneralPlan!T(n);
+        auto plan = FftComplexPlan!T(n);
         auto copy = plan;
-        auto realPlan = GeneralRealPlan!T(n);
-        assert(realPlan.length == n && realPlan.bins == plan.bins);
-        assert(plan.length == n && plan.bins == n / 2 + 1);
+        auto realPlan = FftRealPlan!T(n);
+        assert(realPlan.length == n && realPlan.bins == plan.realBins);
+        assert(plan.length == n && plan.realBins == n / 2 + 1);
         assert(plan.realScratchLength == n + plan.scratchLength);
         auto input = new Z[n], samples = new T[n];
-        auto bins = new Z[plan.bins], restored = new T[n];
+        auto bins = new Z[plan.realBins], restored = new T[n];
         const tol = 24 * T.epsilon * (1 + log2(real(n)));
         foreach (pass; 0 .. 2)
         {
@@ -313,26 +313,26 @@ private void generalCases(T)() @safe
             }
             auto saved = input.dup;
             auto forward = fft(input);
-            auto backward = inverseFft(input);
+            auto backward = ifft(input);
             assert(input == saved);
-            copy.forward(input, scratch);
+            assert(copy.fftInto(input, input, scratch));
             assert(input == forward);
-            plan.inverse(input, scratch);
+            assert(plan.ifftInto(input, input, scratch));
             auto realInput = samples.dup;
-            plan.forwardReal(samples, bins, scratch);
+            assert(plan.rfftInto(samples, bins, scratch));
             assert(samples == realInput);
             // Compare packed execution with a full-length complex transform.
             auto packed = new Z[realPlan.bins];
-            realPlan.forward(samples, packed, scratch[0 .. realPlan.forwardScratchLength]);
+            assert(realPlan.rfftInto(samples, packed, scratch[0 .. realPlan.forwardScratchLength]));
             assert(samples == realInput && packed == rfft(samples));
             foreach (k, z; bins) assert(abs(z - packed[k]) <= tol * n);
             assert(bins[0].im == 0);
             if (n % 2 == 0) assert(bins[$-1].im == 0);
             auto originalBins = bins.dup;
-            copy.inverseReal(bins, restored, scratch);
+            assert(copy.irfftInto(bins, restored, scratch));
             assert(bins == originalBins);
             auto unpacked = new T[n];
-            realPlan.inverse(bins, unpacked, scratch[0 .. realPlan.scratchLength]);
+            assert(realPlan.irfftInto(bins, unpacked, scratch[0 .. realPlan.scratchLength]));
             assert(bins == originalBins && unpacked == irfft(bins, n));
             foreach (i, v; restored) assert(abs(v - unpacked[i]) <= tol);
             foreach (k; 0 .. n)
@@ -365,12 +365,12 @@ private void generalCases(T)() @safe
     Sample[3] bins = [Sample(0, 7), Sample(0, 0), Sample(0, 1)];
     auto y = irfft(bins[], 5);
     foreach (i, v; y) assert(abs(v + 0.4 * sin(4 * PI * i / 5)) < 1e-14);
-    assert(GeneralPlan!double(16).scratchLength == 0);
-    assert(GeneralPlan!double(15).scratchLength == 15);
-    assert(GeneralPlan!double(343).scratchLength == 343);
-    assert(GeneralPlan!double(210).scratchLength == 210);
-    assert(GeneralPlan!double(77).scratchLength == 192);
-    assert(GeneralPlan!double(17).scratchLength == 32);
+    assert(FftComplexPlan!double(16).scratchLength == 0);
+    assert(FftComplexPlan!double(15).scratchLength == 15);
+    assert(FftComplexPlan!double(343).scratchLength == 343);
+    assert(FftComplexPlan!double(210).scratchLength == 210);
+    assert(FftComplexPlan!double(77).scratchLength == 192);
+    assert(FftComplexPlan!double(17).scratchLength == 32);
 }
 
 // The chirp for +(n-1) and -(n-1) shares one slot at the shortest
@@ -387,14 +387,14 @@ private void generalCases(T)() @safe
                        [769, 1536], [770, 2048], [65537, 131072]])
         {
             const n = pair[0];
-            auto plan = GeneralPlan!T(n);
+            auto plan = FftComplexPlan!T(n);
             version (LDC_AddressSanitizer)
             {
                 // ASan can put plan on a fake stack outside the GC's scan.
                 // Keep a copy in thread-local storage through this iteration.
-                static GeneralPlan!T root = GeneralPlan!T.init;
+                static FftComplexPlan!T root = FftComplexPlan!T.init;
                 root = plan;
-                scope (exit) root = GeneralPlan!T.init;
+                scope (exit) root = FftComplexPlan!T.init;
             }
             if (n == 65537)
             {
@@ -409,10 +409,10 @@ private void generalCases(T)() @safe
             x[0] = Z(1, 2);
             x[$-1] = Z(-3, 1);
             auto saved = x.dup;
-            plan.forward(x, scratch[0 .. $-1]);
+            assert(plan.fftInto(x, x, scratch[0 .. $-1]));
             foreach (k; [0, 1, n/2, n-2, n-1])
                 assert(abs(Wide(x[k].re, x[k].im) - direct(saved, k, false)) < 128*T.epsilon);
-            plan.inverse(x, scratch);
+            assert(plan.ifftInto(x, x, scratch));
             foreach (i, z; x) assert(abs(z - saved[i]) < 128*T.epsilon);
             assert(scratch[$-1] == Z(2, 3));
         }
@@ -441,29 +441,29 @@ private void generalCases(T)() @safe
 @system unittest
 {
     import std.exception : assertThrown;
-    import core.exception : AssertError;
-    assertThrown(GeneralPlan!double(0));
-    assertThrown(GeneralPlan!double(size_t.max));
+
+    assertThrown(FftComplexPlan!double(0));
+    assertThrown(FftComplexPlan!double(size_t.max));
     assertThrown(fft(new Sample[0]));
     assertThrown(rfft(new double[0]));
     assertThrown(irfft(new Sample[1], 0));
-    assert(!GeneralPlan!float.supports(size_t.max / Complex!float.sizeof));
+    assert(!FftComplexPlan!float.supports(size_t.max / Complex!float.sizeof));
     version (assert)
     {
-        auto plan = GeneralPlan!double(7);
+        auto plan = FftComplexPlan!double(7);
         Sample[23] x;
         double[7] y;
-        assertThrown!AssertError(plan.forward(x[0 .. 7], x[7 .. 6 + plan.scratchLength]));
-        assertThrown!AssertError(plan.inverse(x[0 .. 7], x[6 .. 22]));
-        assertThrown!AssertError(plan.forwardReal(y[], x[0 .. 4], x[]));
-        assertThrown!AssertError(plan.inverseReal(x[0 .. 4], y[], x[4 .. 3 + plan.realScratchLength]));
+        assert(!plan.fftInto(x[0 .. 7], x[0 .. 7], x[7 .. 6 + plan.scratchLength]));
+        assert(!plan.ifftInto(x[0 .. 7], x[0 .. 7], x[6 .. 22]));
+        assert(!plan.rfftInto(y[], x[0 .. 4], x[]));
+        assert(!plan.irfftInto(x[0 .. 4], y[], x[4 .. 3 + plan.realScratchLength]));
     }
 }
 
 @safe unittest
 {
     import std.exception : assertThrown;
-    alias Plan = GeneralRealPlan!double;
+    alias Plan = FftRealPlan!double;
     assertThrown(Plan(0));
     assert(!Plan.supports(size_t.max));
     assert(Plan(8).forwardScratchLength == 0);
@@ -484,7 +484,7 @@ private void generalCases(T)() @safe
         auto work = new Sample[p.scratchLength + 1];
         work[$-1] = Sample(11, 7);
         auto y = new double[n];
-        copy.inverse(full[0 .. p.bins], y, work);
+        assert(copy.irfftInto(full[0 .. p.bins], y, work));
         assert(work[$-1] == Sample(11, 7));
         full[0].im = full[n/2].im = 0;
         foreach (i; p.bins .. n) full[i] = conj(full[n-i]);
@@ -519,18 +519,16 @@ private void generalCases(T)() @safe
 
 @system unittest
 {
-    import std.exception : assertThrown;
-    import core.exception : AssertError;
     version (assert)
     {
-        auto p = GeneralRealPlan!double(14);
+        auto p = FftRealPlan!double(14);
         double[14] x;
         Sample[8] bins;
         Sample[23] scratch;
-        assertThrown!AssertError(p.forward(x[], bins[], scratch[0 .. p.forwardScratchLength-1]));
-        assertThrown!AssertError(p.inverse(bins[], x[], scratch[0 .. p.scratchLength-1]));
-        assertThrown!AssertError(p.forward(x[], scratch[0 .. 8], scratch[]));
-        assertThrown!AssertError(p.inverse(scratch[0 .. 8], x[], scratch[]));
+        assert(!p.rfftInto(x[], bins[], scratch[0 .. p.forwardScratchLength-1]));
+        assert(!p.irfftInto(bins[], x[], scratch[0 .. p.scratchLength-1]));
+        assert(!p.rfftInto(x[], scratch[0 .. 8], scratch[]));
+        assert(!p.irfftInto(scratch[0 .. 8], x[], scratch[]));
     }
 }
 
@@ -538,7 +536,7 @@ private void generalCases(T)() @safe
 {
     static double dc() @safe pure nothrow @nogc
     {
-        enum layout = RealPlan!double.requirements(2);
+        enum layout = FftRealPlan!double.requirements(2);
         double[2] samples = [1, 2];
         Sample[2] bins;
         layout.forward(null, samples[], bins[]);
@@ -558,7 +556,7 @@ private void generalCases(T)() @safe
         static foreach (T; AliasSeq!(float, double))
         {{
             alias Z = Complex!T;
-            enum layout = RealPlan!T.requirements(8);
+            enum layout = FftRealPlan!T.requirements(8);
             Z[21] storage;
             auto tables = storage[0 .. 4];
             auto samples = cast(T[]) storage[4 .. 8];
@@ -580,15 +578,15 @@ private void generalCases(T)() @safe
             assertThrown!AssertError(layout.inverse(tables, bins, touchesTable, work));
             assert(tables == saved);
 
-            auto packed = RealPlan!T(8);
-            assertThrown!AssertError(packed.forward(touchesBins, bins));
-            assertThrown!AssertError(packed.inverse(bins, touchesWork, work));
-            auto realPlan = GeneralRealPlan!T(8);
-            assertThrown!AssertError(realPlan.forward(touchesWork, bins, work));
-            assertThrown!AssertError(realPlan.inverse(bins, touchesBins, work));
-            auto general = GeneralPlan!T(8);
-            assertThrown!AssertError(general.forwardReal(touchesWork, bins, work));
-            assertThrown!AssertError(general.inverseReal(bins, touchesBins, work));
+            auto packed = FftRealPlan!T(8);
+            assert(!packed.rfftInto(touchesBins, bins, null));
+            assert(!packed.irfftInto(bins, touchesWork, work));
+            auto realPlan = FftRealPlan!T(8);
+            assert(!realPlan.rfftInto(touchesWork, bins, work));
+            assert(!realPlan.irfftInto(bins, touchesBins, work));
+            auto general = FftComplexPlan!T(8);
+            assert(!general.rfftInto(touchesWork, bins, work));
+            assert(!general.irfftInto(bins, touchesBins, work));
         }}
     }
 }
@@ -596,26 +594,26 @@ private void generalCases(T)() @safe
 // Size queries must work at compile time without constructing a plan.
 @safe pure nothrow @nogc unittest
 {
-    alias C = GeneralPlan!double;
-    alias R = GeneralRealPlan!double;
+    alias C = FftComplexPlan!double;
+    alias R = FftRealPlan!double;
     static assert(C.requirements(97).tableLength == 97 + 192 + 96);
     static assert(R.requirements(194).tableLength == 48 + 385);
     static assert(R.requirements(194).forwardScratchLength == 192);
     static assert(R.requirements(194).scratchLength == 289);
     static assert(R.requirements(1).scratchLength == 0);
-    static assert(RealPlan!double.requirements(2).tableLength == 0);
-    static assert(!RealPlan!double.supports(0));
-    static assert(!RealPlan!double.supports(size_t.max / Sample.sizeof + 1));
-    static assert(!RealPlan!double.requirements(3).length);
-    static assert(!FftPlan.requirements(3).length);
+    static assert(FftRealPlan!double.requirements(2).tableLength == 0);
+    static assert(!FftRealPlan!double.supports(0));
+    static assert(!FftRealPlan!double.supports(size_t.max / double.sizeof + 1));
+    static assert(FftRealPlan!double.requirements(3).length == 3);
+    static assert(FftComplexPlan!double.requirements(3).length == 3);
     static assert(!C.requirements(0).length && !R.requirements(0).length);
     static assert(!C.requirements(size_t.max).length && !R.requirements(size_t.max).length);
     // m = 2*(n-1) fits with n, but adding m/2 roots exceeds the byte limit.
     enum huge = (size_t.max / Sample.sizeof + 1) / 4 + 1;
     static assert(!C.supports(huge));
     static assert(!R.supports(2 * huge));
-    static assert(!__traits(compiles, ComplexLayout!double(32, 1)));
-    static assert(!__traits(compiles, RealLayout!double(12, C.requirements(5))));
+    static assert(!__traits(compiles, FftComplexSpec!double(32, 1)));
+    static assert(!__traits(compiles, FftRealSpec!double(12, C.requirements(5))));
     // A call cannot manufacture a plan that escapes with local tables.
     Sample[128] tables;
     static assert(!__traits(compiles, C(C.requirements(11), tables[])));
@@ -628,22 +626,22 @@ private void checkLayouts(T)() @safe
     alias Z = Complex!T;
     foreach (n; [1, 2, 3, 4, 7, 8, 11, 14, 16, 17, 22, 34, 49, 64, 77, 97, 128, 194, 240])
     {
-        const c = GeneralPlan!T.requirements(n);
-        const r = GeneralRealPlan!T.requirements(n);
-        auto cp = GeneralPlan!T(n);
-        auto rp = GeneralRealPlan!T(n);
+        const c = FftComplexPlan!T.requirements(n);
+        const r = FftRealPlan!T.requirements(n);
+        auto cp = FftComplexPlan!T(n);
+        auto rp = FftRealPlan!T(n);
         assert(c.length == n && c.bins == n && c.scratchLength == cp.scratchLength);
-        assert(cp.bins == n / 2 + 1 && cp.bins == r.bins);
-        assert(RealPlan!T.supports(n) == (RealPlan!T.requirements(n).length != 0));
+        assert(cp.bins == n && cp.realBins == n / 2 + 1 && cp.realBins == r.bins);
+        assert(FftRealPlan!T.supports(n) == (FftRealPlan!T.requirements(n).length != 0));
         assert(c.realScratchLength == cp.realScratchLength);
         assert(r.length == n && r.bins == rp.bins);
         assert(r.forwardScratchLength == rp.forwardScratchLength);
         assert(r.scratchLength == rp.scratchLength);
-        if (ComplexPlan!T.supports(n))
+        if (cp.hasUnordered)
         {
-            assert(c == ComplexPlan!T.requirements(n));
-            assert(r == RealPlan!T.requirements(n));
-            assert(r.scratchLength == RealPlan!T(n).scratchLength);
+            assert(c.scratchLength == 0 && r.forwardScratchLength == 0);
+            assert(r.scratchLength == n / 2);
+            assert(c.tableLength == n / 2 && r.tableLength == 2 * (n / 4));
         }
 
         auto ct = new Z[c.tableLength + 1], rt = new Z[r.tableLength + 1];
@@ -665,7 +663,7 @@ private void checkLayouts(T)() @safe
             c.forward(ct[0 .. $-1], x, work[0 .. c.forwardScratchLength]);
             assert(x == expected);
             c.inverse(ct, x, work[0 .. c.scratchLength]);
-            assert(x == inverseFft(expected));
+            assert(x == ifft(expected));
             r.forward(rt[0 .. $-1], y, bins, work[0 .. r.forwardScratchLength]);
             assert(bins == rfft(y));
             r.inverse(rt, bins, y, work[0 .. r.scratchLength]);
@@ -688,10 +686,10 @@ private void checkAllocations(T)()
     alias Z = Complex!T;
     foreach (n; [1, 16, 21, 22, 97])
     {
-        auto cp = GeneralPlan!T(n);
-        auto rp = GeneralRealPlan!T(n);
-        const c = GeneralPlan!T.requirements(n);
-        const r = GeneralRealPlan!T.requirements(n);
+        auto cp = FftComplexPlan!T(n);
+        auto rp = FftRealPlan!T(n);
+        const c = FftComplexPlan!T.requirements(n);
+        const r = FftRealPlan!T.requirements(n);
         auto ct = new Z[c.tableLength], rt = new Z[r.tableLength];
         auto x = new Z[n], y = new T[n], bins = new Z[r.bins];
         auto work = new Z[max(cp.realScratchLength, rp.scratchLength)];
@@ -704,12 +702,12 @@ private void checkAllocations(T)()
             y[] = 0;
             x[pass % n] = Z(1, 0);
             y[pass % n] = 1;
-            cp.forward(x, work);
-            cp.inverse(x, work);
-            cp.forwardReal(y, bins, work);
-            cp.inverseReal(bins, y, work);
-            rp.forward(y, bins, work);
-            rp.inverse(bins, y, work);
+            assert(cp.fftInto(x, x, work));
+            assert(cp.ifftInto(x, x, work));
+            assert(cp.rfftInto(y, bins, work));
+            assert(cp.irfftInto(bins, y, work));
+            assert(rp.rfftInto(y, bins, work));
+            assert(rp.irfftInto(bins, y, work));
             c.forward(ct, x, work);
             c.inverse(ct, x, work);
             r.forward(rt, y, bins, work);
@@ -718,10 +716,10 @@ private void checkAllocations(T)()
             assert(abs(y[pass % n] - 1) < 100 * T.epsilon);
         }
         assert(GC.allocatedInCurrentThread == before);
-        if (ComplexPlan!T.supports(n))
+        if (cp.hasUnordered)
         {
-            auto power = ComplexPlan!T(n);
-            auto packed = RealPlan!T(n);
+            auto power = FftComplexPlan!T(n);
+            auto packed = FftRealPlan!T(n);
             auto destination = new Z[n];
             const start = GC.allocatedInCurrentThread;
             foreach (pass; 0 .. 3)
@@ -743,8 +741,8 @@ private void checkAllocations(T)()
     {
         import core.exception : AssertError;
         import std.exception : assertThrown;
-        auto c = GeneralPlan!double.requirements(11);
-        auto r = GeneralRealPlan!double.requirements(22);
+        auto c = FftComplexPlan!double.requirements(11);
+        auto r = FftRealPlan!double.requirements(22);
         Sample[52] tables;
         Sample[35] work;
         Sample[12] bins;
@@ -759,4 +757,69 @@ private void checkAllocations(T)()
         assertThrown!AssertError(r.inverse(tables[], bins[], x[], work[0 .. 34]));
         assertThrown!AssertError(r.forward(tables[], x[], tables[0 .. 12], work[]));
     }
+}
+
+private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
+{
+    alias Z = Complex!T;
+    Z[fftWorkspaceLength!T(n)] cw;
+    Z[irfftWorkspaceLength!T(n)] rw;
+    Z[n] z, spectrum;
+    Z[n / 2 + 1] bins;
+    T[n] x, back;
+    z[] = Z(0, 0);
+    z[n-1] = Z(1, -1);
+    x[] = 0;
+    x[n-1] = 1;
+    assert(fftInto(z, spectrum, cw));
+    assert(ifftInto(spectrum, spectrum, cw));
+    assert(rfftInto(x, bins, rw[0 .. rfftWorkspaceLength!T(n)]));
+    assert(irfftInto(bins, back, rw));
+    foreach (i; 0 .. n)
+    {
+        assert(abs(spectrum[i] - z[i]) < 100 * T.epsilon);
+        assert(abs(back[i] - x[i]) < 100 * T.epsilon);
+    }
+}
+
+@safe pure nothrow @nogc unittest
+{
+    static foreach (n; [1, 2, 7, 8, 9, 22, 97])
+    {
+        checkOneOff!(float, n)();
+        checkOneOff!(double, n)();
+    }
+    Sample[1] z = [Sample(1, 0)];
+    double[1] x = [1];
+    assert(fftInto(z, z, null) && ifftInto(z, z, null));
+    assert(rfftInto(x, z, null) && irfftInto(z, x, null));
+    static assert(fftWorkspaceLength!double(0) == size_t.max);
+    static assert(rfftWorkspaceLength!float(size_t.max) == size_t.max);
+    static assert(irfftWorkspaceLength!double(22) == 87);
+}
+
+// The optional backend may support only separate input and output.
+@safe unittest
+{
+    import dfft_backend : BackendPlan;
+    static struct PairKernel
+    {
+        enum inPlace = false;
+        static bool supports(size_t n) @safe pure nothrow @nogc { return n == 2; }
+        this(size_t n) @safe { assert(supports(n)); }
+        void execute(bool inverse)(scope const(Sample)[] x, scope Sample[] y)
+            const @safe pure nothrow @nogc
+        {
+            y[0] = x[0] + x[1];
+            y[1] = x[0] - x[1];
+        }
+    }
+    alias Plan = BackendPlan!(double, PairKernel);
+    static assert(!Plan.inPlace && !Plan.hasUnordered);
+    auto p = Plan(2);
+    Sample[2] x = [Sample(2, 1), Sample(1, 0)];
+    Sample[2] bins, y;
+    p.forward(x[], bins[]);
+    p.inverse(bins[], y[]);
+    assert(x == y);
 }

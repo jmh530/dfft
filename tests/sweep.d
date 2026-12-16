@@ -13,8 +13,8 @@ private void check(T)() @safe
     double worstForward = 0, worstInverse = 0;
     foreach (n; 1 .. 514)
     {
-        const r = GeneralRealPlan!T.requirements(n);
-        const c = GeneralPlan!T.requirements(n);
+        const r = FftRealPlan!T.requirements(n);
+        const c = FftComplexPlan!T.requirements(n);
         auto rt = new Z[r.tableLength], ct = new Z[c.tableLength];
         r.initialize(rt);
         c.initialize(ct);

@@ -1,12 +1,13 @@
 // Build separately from the multi-library benchmark.
-import dfft : ComplexPlan, Sample;
+import dfft : Sample;
+import dfft_backend : BackendPlan;
 import kiss : KissDouble;
 import std.complex : abs;
 import std.math : PI, sin, cos;
 
 void main()
 {
-    alias Plan = ComplexPlan!(double, KissDouble);
+    alias Plan = BackendPlan!(double, KissDouble);
     static assert(!Plan.inPlace && !Plan.hasUnordered);
     static assert(!__traits(hasMember, Plan, "requirements"));
     static assert(!__traits(compiles, Plan(4).forward(new Sample[4])));

@@ -1,13 +1,11 @@
-/// One-dimensional Fourier transforms. See ComplexPlan and RealPlan.
+/// One-dimensional Fourier transforms for real and complex signals.
 module dfft;
 
 import std.complex : Complex, conj;
 import std.exception : enforce;
 
-/// Double-precision sample and plan aliases retained from the extraction.
+/// Double-precision complex sample.
 alias Sample = Complex!double;
-/// ditto
-alias FftPlan = ComplexPlan!double;
 
 private enum scalar(T) = is(T == double) || is(T == float);
 
@@ -32,18 +30,10 @@ private struct Radix2(T)
 {
     alias Z = Complex!T;
     private const(Z)[] roots;
-    enum inPlace = true;
 
     static bool supports(size_t n) @safe pure nothrow @nogc
     {
         return n && !(n & (n - 1));
-    }
-
-    this(size_t n) @safe
-    {
-        auto data = new Z[n / 2];
-        initialize(n, data);
-        roots = data;
     }
 
     static void initialize(size_t n, scope Z[] roots) @safe pure nothrow @nogc
@@ -259,170 +249,6 @@ private struct Radix2(T)
     }
 }
 
-/++
-Fixed-length complex transforms in natural order. Native copies share a
-read-only root table. Execution borrows contiguous slices only for the call.
-Params:
-    T = float or double.
-    Backend = Concrete kernel type, defaulting to native radix two.
-+/
-struct ComplexPlan(T, Backend = Radix2!T)
-    if (scalar!T)
-{
-    private alias Z = Complex!T;
-    private Backend kernel;
-    private size_t n;
-    @disable this();
-
-    static if (is(Backend == Radix2!T))
-    {
-        /++ Params:
-                length = Proposed power-of-two sample count.
-            Returns: Native complex storage layout, or a zero-length layout
-                if unsupported. No storage is allocated.
-        +/
-        static ComplexLayout!T requirements(size_t length) @safe pure nothrow @nogc
-        {
-            return supports(length) ? ComplexLayout!T(length, 0) : ComplexLayout!T.init;
-        }
-    }
-
-    /// True if the backend accepts a single mutable buffer.
-    enum inPlace = Backend.inPlace;
-    /// True if a matched pair of permutation-free operations is available.
-    enum hasUnordered = __traits(hasMember, Backend, "unordered");
-
-    /++ Params:
-            length = Proposed number of complex values.
-        Returns: Whether the size is representable and supported, ignoring available memory.
-    +/
-    static bool supports(size_t length) @safe pure nothrow @nogc
-    {
-        return length > 0 && length <= size_t.max / Z.sizeof && Backend.supports(length);
-    }
-
-    /++ Params:
-            length = Number of complex samples, a positive power of two for native plans.
-        Returns: A plan for exactly length samples. Native setup allocates length/2 roots.
-        Throws: Exception for unsupported lengths or backend initialization failure.
-    +/
-    this(size_t length)
-    {
-        enforce(supports(length), "Unsupported complex FFT length");
-        n = length;
-        kernel = Backend(n);
-    }
-
-    /// Returns: Number of samples and bins.
-    @property size_t length() const @safe pure nothrow @nogc { return n; }
-
-    private void normalize(scope Z[] x) const @safe pure nothrow @nogc
-    {
-        const scale = T(1) / cast(T) n;
-        foreach (ref z; x) z *= scale;
-    }
-
-    /++ Params:
-            input = Exactly n samples in natural order, preserved.
-            output = Disjoint n-element destination for the unscaled negative-exponent DFT.
-        Returns: No value. The caller retains both slices.
-    +/
-    auto forward(scope const(Z)[] input, scope Z[] output) const
-    in (n && input.length == n && output.length == n)
-    in (disjoint(input, output))
-    {
-        kernel.execute!false(input, output);
-    }
-
-    static if (inPlace)
-    {
-        /++ Params:
-                buffer = Exactly n values overwritten by the unscaled negative-exponent DFT in natural order.
-            Returns: No value. The caller retains the buffer.
-        +/
-        auto forward(scope Z[] buffer) const
-        in (n && buffer.length == n)
-        {
-            kernel.execute!false(buffer, buffer);
-        }
-
-        ///
-        @safe unittest
-        {
-            auto plan = FftPlan(4);
-            Sample[4] x;
-            x[] = Sample(0, 0);
-            x[0] = Sample(1, 0);
-            plan.forward(x[]);
-            foreach (z; x) assert(z == Sample(1, 0));
-        }
-    }
-
-    /++ Params:
-            input = Exactly n bins in natural order, preserved.
-            output = Disjoint n-element destination for the positive-exponent inverse divided by n.
-        Returns: No value. The caller retains both slices.
-    +/
-    auto inverse(scope const(Z)[] input, scope Z[] output) const
-    in (n && input.length == n && output.length == n)
-    in (disjoint(input, output))
-    {
-        kernel.execute!true(input, output);
-        normalize(output);
-    }
-
-    static if (inPlace)
-    {
-        /++ Params:
-                buffer = Exactly n values overwritten by the positive-exponent inverse divided by n in natural order.
-            Returns: No value. The caller retains the buffer.
-        +/
-        auto inverse(scope Z[] buffer) const
-        in (n && buffer.length == n)
-        {
-            kernel.execute!true(buffer, buffer);
-            normalize(buffer);
-        }
-
-        ///
-        @safe unittest
-        {
-            auto plan = FftPlan(4);
-            Sample[4] x;
-            x[] = Sample(1, 0);
-            plan.inverse(x[]);
-            assert(x[0] == Sample(1, 0));
-            foreach (z; x[1 .. $]) assert(z == Sample(0, 0));
-        }
-    }
-
-    static if (hasUnordered)
-    {
-        /++ Params:
-                buffer = n samples replaced by the unscaled DFT in plan-specific order.
-                    Only combine corresponding bins from the same plan.
-            Returns: No value. Use inverseUnordered for reconstruction.
-        +/
-        auto forwardUnordered(scope Z[] buffer) const
-        in (n && buffer.length == n)
-        {
-            kernel.unordered!false(buffer);
-        }
-
-        /++ Params:
-                buffer = n bins in forwardUnordered order, replaced by natural-order
-                    time samples scaled by 1/n after the inverse sum.
-            Returns: No value.
-        +/
-        auto inverseUnordered(scope Z[] buffer) const
-        in (n && buffer.length == n)
-        {
-            kernel.unordered!true(buffer);
-            normalize(buffer);
-        }
-    }
-}
-
 private bool disjoint(T, U)(scope const(T)[] a, scope const(U)[] b) @safe pure nothrow @nogc
 {
     import std.array : overlap;
@@ -437,19 +263,11 @@ private bool disjoint(T, U)(scope const(T)[] a, scope const(U)[] b) @safe pure n
     }
 }
 
-// Both packed plans use the same recombination for n = 2m.
 // When m is odd each interior bin has a distinct partner.
 private struct RealPacking(T)
 {
     private alias Z = Complex!T;
     private const(Z)[] factors;
-
-    this(size_t n) @safe
-    {
-        auto data = new Z[n / 4];
-        initialize(n, data);
-        factors = data;
-    }
 
     static void initialize(size_t n, scope Z[] factors) @safe pure nothrow @nogc
     {
@@ -512,149 +330,14 @@ private struct RealPacking(T)
 }
 
 /++
-Packed real transforms with a nonnegative half spectrum. Copies share
-read-only tables. All slices in one call must have disjoint storage.
-Params:
-    T = float or double.
-+/
-struct RealPlan(T)
-    if (scalar!T)
-{
-    private alias Z = Complex!T;
-    private ComplexPlan!T packed;
-    private RealPacking!T packing;
-    private size_t n;
-    @disable this();
-
-    /++ Params:
-            length = Proposed power-of-two real sample count.
-        Returns: Real storage layout, or a zero-length layout if unsupported.
-            No storage is allocated.
-    +/
-    static RealLayout!T requirements(size_t length) @safe pure nothrow @nogc
-    {
-        if (!supports(length)) return RealLayout!T.init;
-        return GeneralRealPlan!T.requirements(length);
-    }
-
-    /++ Params:
-            length = Proposed number of real samples.
-        Returns: True for representable positive powers of two, including one.
-            This does not check available memory.
-    +/
-    static bool supports(size_t length) @safe pure nothrow @nogc
-    {
-        return ComplexPlan!T.supports(length);
-    }
-
-    ///
-    @safe pure nothrow @nogc unittest
-    {
-        static assert(RealPlan!double.supports(1));
-        static assert(RealPlan!double.supports(1024));
-        static assert(!RealPlan!double.supports(12));
-    }
-
-    /++ Params:
-            length = Positive power of two, including one.
-        Returns: A reusable plan with a half-length FFT and recombination factors.
-        Throws: Exception if the length is unsupported.
-    +/
-    this(size_t length) @safe
-    {
-        enforce(supports(length), "Unsupported real FFT length");
-        n = length;
-        packed = ComplexPlan!T(n == 1 ? 1 : n / 2);
-        packing = RealPacking!T(n);
-    }
-
-    /// Returns: Number of time samples.
-    @property size_t length() const @safe pure nothrow @nogc { return n; }
-
-    /// Returns: Number of nonnegative frequency bins, floor(n/2) + 1.
-    @property size_t bins() const @safe pure nothrow @nogc { return n / 2 + 1; }
-
-    /// Returns: Minimum inverse scratch length in complex elements. Forward needs none.
-    @property size_t scratchLength() const @safe pure nothrow @nogc { return n / 2; }
-
-    /++ Params:
-            input = Exactly n real samples, preserved.
-            spectrum = Exactly bins complex outputs, DC first, unscaled negative
-                exponent. DC and the even-length Nyquist bin have zero imaginary part.
-        Returns: No value. No additional scratch is needed.
-    +/
-    void forward(scope const(T)[] input, scope Z[] spectrum) const @safe pure nothrow @nogc
-    in (n && input.length == n && spectrum.length == bins)
-    in (disjoint(input, spectrum))
-    {
-        if (n == 1)
-        {
-            spectrum[0] = Z(input[0], 0);
-            return;
-        }
-        auto pairs = spectrum[0 .. n / 2];
-        foreach (i, ref z; pairs) z = Z(input[2*i], input[2*i+1]);
-        packed.forward(pairs);
-        packing.finish(spectrum);
-    }
-
-    ///
-    @safe unittest
-    {
-        double[4] x = [1, -1, 1, -1];
-        Sample[3] y;
-        RealPlan!double(4).forward(x[], y[]);
-        assert(y[2] == Sample(4, 0));
-    }
-
-    /++ Params:
-            spectrum = Exactly bins nonnegative frequencies, preserved. Imaginary
-                parts at DC and Nyquist are ignored.
-            output = Exactly n real samples reconstructed with 1/n normalization.
-            scratch = At least scratchLength complex values. The used prefix is overwritten.
-        Returns: No value. All buffers remain caller-owned.
-    +/
-    void inverse(scope const(Z)[] spectrum, scope T[] output, scope Z[] scratch)
-        const @safe pure nothrow @nogc
-    in (n && spectrum.length == bins && output.length == n && scratch.length >= scratchLength)
-    in (disjoint(spectrum, scratch))
-    in (disjoint(output, spectrum) && disjoint(output, scratch))
-    {
-        if (n == 1)
-        {
-            output[0] = spectrum[0].re;
-            return;
-        }
-        auto pairs = scratch[0 .. scratchLength];
-        packing.prepare(spectrum, pairs);
-        packed.inverse(pairs);
-        foreach (i, z; pairs)
-        {
-            output[2*i] = z.re;
-            output[2*i+1] = z.im;
-        }
-    }
-
-    ///
-    @safe unittest
-    {
-        Sample[2] y = [Sample(4, 0), Sample(2, 0)];
-        Sample[1] scratch;
-        double[2] x;
-        RealPlan!double(2).inverse(y[], x[], scratch[]);
-        assert(x[] == [3.0, 1.0]);
-    }
-}
-
-/++
-Storage for a native complex FFT, obtained from ComplexPlan.requirements
-or GeneralPlan.requirements. Counts are in Complex!T elements. A layout
-stores only sizes. Initialize tables once and pass them unchanged to each
+Storage for a native complex FFT, obtained from FftComplexPlan.requirements.
+Counts are in Complex!T elements. A specification stores only sizes.
+Initialize tables once and pass them unchanged to each
 execution. All slices in a call must be disjoint. No call retains a slice.
 Params:
     T = float or double.
 +/
-struct ComplexLayout(T)
+struct FftComplexSpec(T)
     if (scalar!T)
 {
     private alias Z = Complex!T;
@@ -670,9 +353,12 @@ struct ComplexLayout(T)
     /// Returns: Sample count, or zero for an unsupported request.
     @property size_t length() const @safe pure nothrow @nogc { return n; }
 
-    /// Returns: Full complex spectrum length, equal to length. GeneralPlan.bins
+    /// Returns: Full complex spectrum length, equal to length. FftComplexPlan.realBins
     /// counts only the nonnegative bins used by its real operations.
     @property size_t bins() const @safe pure nothrow @nogc { return n; }
+
+    /// Returns: Nonnegative bins for a real transform of the same length.
+    @property size_t realBins() const @safe pure nothrow @nogc { return n ? n / 2 + 1 : 0; }
 
     /// Returns: Persistent complex elements, excluding the input and scratch.
     @property size_t tableLength() const @safe pure nothrow @nogc
@@ -687,7 +373,7 @@ struct ComplexLayout(T)
     /// Returns: Minimum scratch in complex elements for either direction.
     @property size_t scratchLength() const @safe pure nothrow @nogc { return work; }
 
-    /// Returns: Scratch for the full-length real operations on GeneralPlan.
+    /// Returns: Scratch for the full-length real operations on FftComplexPlan.
     @property size_t realScratchLength() const @safe pure nothrow @nogc { return n + work; }
 
     /++ Params:
@@ -698,7 +384,7 @@ struct ComplexLayout(T)
     void initialize(scope Z[] tables) const @safe pure nothrow @nogc
     in (n && tables.length >= tableLength)
     {
-        scope view = GeneralPlan!T(this, tables);
+        scope view = FftComplexPlan!T(this, tables);
         view.initialize(tables[0 .. tableLength]);
     }
 
@@ -713,8 +399,8 @@ struct ComplexLayout(T)
     in (n && tables.length >= tableLength)
     in (disjoint(tables, buffer) && disjoint(tables, scratch))
     {
-        scope view = GeneralPlan!T(this, tables);
-        view.forward(buffer, scratch);
+        scope view = FftComplexPlan!T(this, tables);
+        view.run!false(buffer, scratch);
     }
 
     /++ Params:
@@ -728,15 +414,15 @@ struct ComplexLayout(T)
     in (n && tables.length >= tableLength)
     in (disjoint(tables, buffer) && disjoint(tables, scratch))
     {
-        scope view = GeneralPlan!T(this, tables);
-        view.inverse(buffer, scratch);
+        scope view = FftComplexPlan!T(this, tables);
+        view.run!true(buffer, scratch);
     }
 }
 
 ///
 @safe pure nothrow @nogc unittest
 {
-    enum layout = GeneralPlan!double.requirements(7);
+    enum layout = FftComplexPlan!double.requirements(7);
     Sample[layout.tableLength] tables;
     Sample[layout.scratchLength] scratch;
     Sample[7] x;
@@ -747,21 +433,21 @@ struct ComplexLayout(T)
 }
 
 /++
-Storage for a native real FFT, obtained from RealPlan.requirements or
-GeneralRealPlan.requirements. A layout stores only sizes. Each operation
-borrows disjoint slices for the duration of the call. Tables, scratch and
+Storage for a native real FFT, obtained from FftRealPlan.requirements.
+A specification stores only sizes. Each operation borrows disjoint slices
+for the duration of the call. Tables, scratch and
 bins count Complex!T elements, while length counts real samples.
 Params:
     T = float or double.
 +/
-struct RealLayout(T)
+struct FftRealSpec(T)
     if (scalar!T)
 {
     private alias Z = Complex!T;
     private size_t n;
-    private ComplexLayout!T inner;
+    private FftComplexSpec!T inner;
 
-    private this(size_t length, ComplexLayout!T transform) @safe pure nothrow @nogc
+    private this(size_t length, FftComplexSpec!T transform) @safe pure nothrow @nogc
     {
         n = length;
         inner = transform;
@@ -817,7 +503,7 @@ struct RealLayout(T)
     in (disjoint(tables, spectrum) && disjoint(tables, scratch))
     in (disjoint(tables, input))
     {
-        scope view = GeneralRealPlan!T(this, tables);
+        scope view = FftRealPlan!T(this, tables);
         view.forward(input, spectrum, scratch);
     }
 
@@ -835,7 +521,7 @@ struct RealLayout(T)
     in (disjoint(tables, spectrum) && disjoint(tables, scratch))
     in (disjoint(tables, output))
     {
-        scope view = GeneralRealPlan!T(this, tables);
+        scope view = FftRealPlan!T(this, tables);
         view.inverse(spectrum, output, scratch);
     }
 }
@@ -843,7 +529,7 @@ struct RealLayout(T)
 ///
 @safe pure nothrow @nogc unittest
 {
-    enum layout = RealPlan!double.requirements(4);
+    enum layout = FftRealPlan!double.requirements(4);
     Sample[layout.tableLength] tables;
     Sample[layout.scratchLength] scratch;
     Sample[layout.bins] bins;
@@ -860,7 +546,7 @@ Copies share read-only tables. Each execution borrows disjoint caller buffers.
 Params:
     T = float or double.
 +/
-struct GeneralPlan(T)
+struct FftComplexPlan(T)
     if (scalar!T)
 {
     private alias Z = Complex!T;
@@ -891,20 +577,20 @@ struct GeneralPlan(T)
 
     /++ Params:
             length = Proposed complex sample count, including one.
-        Returns: Allocation-free layout in complex elements. A zero length
+        Returns: Allocation-free specification in complex elements. A zero length
             means the size or a required array is unrepresentable.
     +/
-    static ComplexLayout!T requirements(size_t length) @safe pure nothrow @nogc
+    static FftComplexSpec!T requirements(size_t length) @safe pure nothrow @nogc
     {
         enum limit = size_t.max / Z.sizeof;
-        if (!length || length > limit) return ComplexLayout!T.init;
-        if (Radix2!T.supports(length)) return ComplexLayout!T(length, 0);
+        if (!length || length > limit) return FftComplexSpec!T.init;
+        if (Radix2!T.supports(length)) return FftComplexSpec!T(length, 0);
         if (smooth(length))
-            return length <= limit / 2 ? ComplexLayout!T(length, length) : ComplexLayout!T.init;
+            return length <= limit / 2 ? FftComplexSpec!T(length, length) : FftComplexSpec!T.init;
         const m = padding(length);
         // A single table holds the chirp, kernel and all convolution roots.
-        if (m + m/2 > limit - length) return ComplexLayout!T.init;
-        return ComplexLayout!T(length, m);
+        if (m + m/2 > limit - length) return FftComplexSpec!T.init;
+        return FftComplexSpec!T(length, m);
     }
 
     /++ Params:
@@ -925,7 +611,7 @@ struct GeneralPlan(T)
     this(size_t length) @safe
     {
         const layout = requirements(length);
-        enforce(layout.length, "Unsupported general FFT length");
+        enforce(layout.length, "Unsupported complex FFT length");
         auto data = new Z[layout.tableLength];
         layout.initialize(data);
         this(layout, data);
@@ -933,7 +619,7 @@ struct GeneralPlan(T)
 
     // Only the owning constructor and the scoped layout operations can
     // create a view. A borrowed view never leaves this module.
-    private this(ComplexLayout!T layout, return scope const(Z)[] data)
+    private this(FftComplexSpec!T layout, return scope const(Z)[] data)
         @safe pure nothrow @nogc
     {
         n = layout.length;
@@ -1153,6 +839,8 @@ struct GeneralPlan(T)
 
     private void run(bool inverse)(scope Z[] x, scope Z[] work)
         const @safe pure nothrow @nogc
+    in (n && x.length == n && work.length >= scratchLength)
+    in (disjoint(x, work))
     {
         if (!roots.length)
             radix.execute!inverse(x, x);
@@ -1186,43 +874,45 @@ struct GeneralPlan(T)
         }
     }
 
-    /++ Params:
-            buffer = n complex samples overwritten with unscaled negative-exponent bins, DC first.
-            scratch = At least scratchLength disjoint complex elements. Contents may change.
-        Returns: No value. The caller retains both buffers.
-    +/
-    void forward(scope Z[] buffer, scope Z[] scratch) const @safe pure nothrow @nogc
-    in (n && buffer.length == n && scratch.length >= scratchLength)
-    in (disjoint(buffer, scratch))
+    /// Returns: Whether a permutation-free transform pair is available.
+    @property bool hasUnordered() const @safe pure nothrow @nogc
     {
-        run!false(buffer, scratch);
-    }
-
-    ///
-    @safe unittest
-    {
-        auto plan = GeneralPlan!double(3);
-        Sample[3] x, work;
-        x[] = Sample(1, 0);
-        plan.forward(x[], work[]);
-        assert(x[0] == Sample(3, 0));
+        return Radix2!T.supports(n);
     }
 
     /++ Params:
-            buffer = n natural-order bins overwritten with complex samples after 1/n scaling.
-            scratch = At least scratchLength disjoint complex elements. Contents may change.
-        Returns: No value. The caller retains both buffers.
+            buffer = Exactly length samples, overwritten with unscaled bins in
+                kernel-specific order. Only pair bins produced by the same plan.
+        Returns: True on success. Unsupported plans and wrong lengths return
+            false without writing. Use ifftUnordered for reconstruction.
     +/
-    void inverse(scope Z[] buffer, scope Z[] scratch) const @safe pure nothrow @nogc
-    in (n && buffer.length == n && scratch.length >= scratchLength)
-    in (disjoint(buffer, scratch))
+    bool fftUnordered(scope Z[] buffer) const @safe pure nothrow @nogc
     {
-        run!true(buffer, scratch);
+        if (!hasUnordered || buffer.length != n) return false;
+        radix.unordered!false(buffer);
+        return true;
     }
 
-    /// Returns: Number of bins for forwardReal and inverseReal, floor(n/2) + 1.
-    /// Complex forward and inverse use length elements, equal to ComplexLayout.bins.
-    @property size_t bins() const @safe pure nothrow @nogc { return n / 2 + 1; }
+    /++ Params:
+            buffer = Exactly length bins in fftUnordered order, overwritten
+                with normalized samples in natural order.
+        Returns: True on success. Unsupported plans and wrong lengths return
+            false without writing.
+    +/
+    bool ifftUnordered(scope Z[] buffer) const @safe pure nothrow @nogc
+    {
+        if (!hasUnordered || buffer.length != n) return false;
+        radix.unordered!true(buffer);
+        const scale = T(1) / cast(T) n;
+        foreach (ref z; buffer) z *= scale;
+        return true;
+    }
+
+    /// Returns: Number of bins for a full complex transform, equal to length.
+    @property size_t bins() const @safe pure nothrow @nogc { return n; }
+
+    /// Returns: Number of nonnegative bins for rfftInto and irfftInto.
+    @property size_t realBins() const @safe pure nothrow @nogc { return n ? n / 2 + 1 : 0; }
 
     /// Returns: Minimum scratch in complex elements for either real operation.
     @property size_t realScratchLength() const @safe pure nothrow @nogc
@@ -1232,44 +922,44 @@ struct GeneralPlan(T)
 
     /++ Params:
             input = Exactly n real samples, preserved.
-            spectrum = Exactly bins complex outputs, unscaled, DC first.
+            spectrum = Exactly realBins complex outputs, unscaled, DC first.
             scratch = At least realScratchLength complex values, overwritten.
                 All three slices must be disjoint.
         Returns: No value. For odd n the final bin can be complex.
     +/
-    void forwardReal(scope const(T)[] input, scope Z[] spectrum, scope Z[] scratch)
+    private void forwardReal(scope const(T)[] input, scope Z[] spectrum, scope Z[] scratch)
         const @safe pure nothrow @nogc
-    in (n && input.length == n && spectrum.length == bins)
+    in (n && input.length == n && spectrum.length == realBins)
     in (scratch.length >= realScratchLength && disjoint(spectrum, scratch))
     in (disjoint(input, spectrum) && disjoint(input, scratch))
     {
         auto x = scratch[0 .. n];
         foreach (i, v; input) x[i] = Z(v, 0);
         run!false(x, scratch[n .. $]);
-        spectrum[] = x[0 .. bins];
+        spectrum[] = x[0 .. realBins];
         spectrum[0].im = 0;
         if (n % 2 == 0) spectrum[$-1].im = 0;
     }
 
     /++ Params:
-            spectrum = Exactly bins complex values, preserved. Imaginary DC and
+            spectrum = Exactly realBins complex values, preserved. Imaginary DC and
                 the imaginary Nyquist component for even n are ignored.
             output = Exactly n reconstructed real samples with 1/n scaling.
             scratch = At least realScratchLength complex values, overwritten.
                 All three slices must be disjoint.
         Returns: No value. For odd n the entire final bin contributes.
     +/
-    void inverseReal(scope const(Z)[] spectrum, scope T[] output, scope Z[] scratch)
+    private void inverseReal(scope const(Z)[] spectrum, scope T[] output, scope Z[] scratch)
         const @safe pure nothrow @nogc
-    in (n && spectrum.length == bins && output.length == n)
+    in (n && spectrum.length == realBins && output.length == n)
     in (scratch.length >= realScratchLength && disjoint(spectrum, scratch))
     in (disjoint(output, spectrum) && disjoint(output, scratch))
     {
         auto x = scratch[0 .. n];
-        x[0 .. bins] = spectrum[];
+        x[0 .. realBins] = spectrum[];
         x[0].im = 0;
         if (n % 2 == 0) x[n/2].im = 0;
-        foreach (i; bins .. n) x[i] = conj(x[n-i]);
+        foreach (i; realBins .. n) x[i] = conj(x[n-i]);
         run!true(x, scratch[n .. $]);
         foreach (i, z; x) output[i] = z.re;
     }
@@ -1282,28 +972,28 @@ Copies share read-only tables. Each call needs disjoint buffers.
 Params:
     T = float or double.
 +/
-struct GeneralRealPlan(T)
+struct FftRealPlan(T)
     if (scalar!T)
 {
     private alias Z = Complex!T;
-    private GeneralPlan!T plan;
+    private FftComplexPlan!T plan;
     private RealPacking!T packing;
     private size_t n;
     @disable this();
 
     /++ Params:
             length = Proposed real sample count, including one.
-        Returns: Allocation-free layout in complex elements. A zero length
+        Returns: Allocation-free specification in complex elements. A zero length
             means the size or a required array is unrepresentable.
     +/
-    static RealLayout!T requirements(size_t length) @safe pure nothrow @nogc
+    static FftRealSpec!T requirements(size_t length) @safe pure nothrow @nogc
     {
         enum limit = size_t.max / Z.sizeof;
-        if (length / 2 >= limit) return RealLayout!T.init;
-        const inner = GeneralPlan!T.requirements(length % 2 ? length : length / 2);
+        if (length / 2 >= limit) return FftRealSpec!T.init;
+        const inner = FftComplexPlan!T.requirements(length % 2 ? length : length / 2);
         if (!inner.length || (!(length % 2) && length / 4 > limit - inner.tableLength))
-            return RealLayout!T.init;
-        return RealLayout!T(length, inner);
+            return FftRealSpec!T.init;
+        return FftRealSpec!T(length, inner);
     }
 
     /++ Params:
@@ -1324,18 +1014,18 @@ struct GeneralRealPlan(T)
     this(size_t length) @safe
     {
         const layout = requirements(length);
-        enforce(layout.length, "Unsupported general real FFT length");
+        enforce(layout.length, "Unsupported real FFT length");
         auto data = new Z[layout.tableLength];
         layout.initialize(data);
         this(layout, data);
     }
 
-    private this(RealLayout!T layout, return scope const(Z)[] data)
+    private this(FftRealSpec!T layout, return scope const(Z)[] data)
         @safe pure nothrow @nogc
     {
         n = layout.length;
         const offset = layout.inner.tableLength;
-        plan = GeneralPlan!T(layout.inner, data[0 .. offset]);
+        plan = FftComplexPlan!T(layout.inner, data[0 .. offset]);
         packing.factors = data[offset .. layout.tableLength];
     }
 
@@ -1343,7 +1033,7 @@ struct GeneralRealPlan(T)
     @property size_t length() const @safe pure nothrow @nogc { return n; }
 
     /// Returns: Number of nonnegative bins, floor(n/2) + 1.
-    @property size_t bins() const @safe pure nothrow @nogc { return n / 2 + 1; }
+    @property size_t bins() const @safe pure nothrow @nogc { return n ? n / 2 + 1 : 0; }
 
     /// Returns: Minimum forward scratch in complex elements, zero for even powers of two.
     @property size_t forwardScratchLength() const @safe pure nothrow @nogc
@@ -1364,7 +1054,7 @@ struct GeneralRealPlan(T)
             scratch = At least forwardScratchLength complex values. The used prefix is overwritten.
         Returns: No value. For odd n the final bin can be complex.
     +/
-    void forward(scope const(T)[] input, scope Z[] spectrum, scope Z[] scratch)
+    private void forward(scope const(T)[] input, scope Z[] spectrum, scope Z[] scratch)
         const @safe pure nothrow @nogc
     in (n && input.length == n && spectrum.length == bins)
     in (scratch.length >= forwardScratchLength && disjoint(spectrum, scratch))
@@ -1378,7 +1068,7 @@ struct GeneralRealPlan(T)
         if (n % 2) return plan.forwardReal(input, spectrum, scratch);
         auto pairs = spectrum[0 .. n / 2];
         foreach (i, ref z; pairs) z = Z(input[2*i], input[2*i+1]);
-        plan.forward(pairs, scratch);
+        plan.run!false(pairs, scratch);
         packing.finish(spectrum);
     }
 
@@ -1389,7 +1079,7 @@ struct GeneralRealPlan(T)
             scratch = At least scratchLength complex values. The used prefix is overwritten.
         Returns: No value. All buffers remain caller-owned.
     +/
-    void inverse(scope const(Z)[] spectrum, scope T[] output, scope Z[] scratch)
+    private void inverse(scope const(Z)[] spectrum, scope T[] output, scope Z[] scratch)
         const @safe pure nothrow @nogc
     in (n && spectrum.length == bins && output.length == n && scratch.length >= scratchLength)
     in (disjoint(spectrum, scratch))
@@ -1403,7 +1093,7 @@ struct GeneralRealPlan(T)
         if (n % 2) return plan.inverseReal(spectrum, output, scratch);
         auto pairs = scratch[0 .. n/2];
         packing.prepare(spectrum, pairs);
-        plan.inverse(pairs, scratch[n/2 .. $]);
+        plan.run!true(pairs, scratch[n/2 .. $]);
         foreach (i, z; pairs)
         {
             output[2*i] = z.re;
@@ -1412,107 +1102,559 @@ struct GeneralRealPlan(T)
     }
 }
 
+private size_t totalWorkspace(T)(size_t tables, size_t scratch) @safe pure nothrow @nogc
+{
+    return scratch > size_t.max / (Complex!T).sizeof - tables
+        ? size_t.max : tables + scratch;
+}
+
+/++ Params:
+        T = float or double.
+        n = Positive number of complex samples.
+    Returns: Combined table and scratch count in Complex!T elements
+        for fftInto or ifftInto. A singleton needs zero. Invalid or overflowing
+        lengths return size_t.max.
++/
+size_t fftWorkspaceLength(T)(size_t n) @safe pure nothrow @nogc
+    if (scalar!T)
+{
+    const spec = FftComplexPlan!T.requirements(n);
+    if (!spec.length) return size_t.max;
+    return totalWorkspace!T(spec.tableLength, spec.forwardScratchLength);
+}
+
+/++ Params:
+        T = float or double.
+        n = Original positive real sample count.
+    Returns: Combined table and scratch count in Complex!T elements
+        for rfftInto. A singleton needs zero. Invalid or overflowing
+        lengths return size_t.max.
++/
+size_t rfftWorkspaceLength(T)(size_t n) @safe pure nothrow @nogc
+    if (scalar!T)
+{
+    const spec = FftRealPlan!T.requirements(n);
+    if (!spec.length) return size_t.max;
+    return totalWorkspace!T(spec.tableLength, spec.forwardScratchLength);
+}
+
+/++ Params:
+        T = float or double.
+        n = Original positive real sample count.
+    Returns: Combined table and scratch count in Complex!T elements
+        for irfftInto. A singleton needs zero. Invalid or overflowing
+        lengths return size_t.max.
++/
+size_t irfftWorkspaceLength(T)(size_t n) @safe pure nothrow @nogc
+    if (scalar!T)
+{
+    const spec = FftRealPlan!T.requirements(n);
+    if (!spec.length) return size_t.max;
+    return totalWorkspace!T(spec.tableLength, spec.scratchLength);
+}
+
+private bool oneOffComplex(bool inverse, T)(scope const(Complex!T)[] input,
+    scope Complex!T[] output, scope Complex!T[] work) @safe pure nothrow @nogc
+{
+    const spec = FftComplexPlan!T.requirements(input.length);
+    if (!spec.length || output.length != input.length) return false;
+    const count = totalWorkspace!T(spec.tableLength, spec.scratchLength);
+    if (count == size_t.max || work.length < count || !disjoint(work, input) ||
+        !disjoint(work, output) || (input.ptr !is output.ptr && !disjoint(input, output)))
+        return false;
+    auto tables = work[0 .. spec.tableLength];
+    spec.initialize(tables);
+    if (input.ptr !is output.ptr) output[] = input[];
+    static if (inverse) spec.inverse(tables, output, work[spec.tableLength .. count]);
+    else spec.forward(tables, output, work[spec.tableLength .. count]);
+    return true;
+}
+
+private bool complexInto(bool inverse, T)(ref const FftComplexPlan!T plan,
+    scope const(Complex!T)[] input, scope Complex!T[] output, scope Complex!T[] scratch)
+    @safe pure nothrow @nogc
+{
+    if (!plan.length || input.length != plan.length || output.length != plan.length ||
+        scratch.length < plan.scratchLength || !disjoint(input, scratch) ||
+        !disjoint(output, scratch)) return false;
+    if (input.ptr !is output.ptr)
+    {
+        if (!disjoint(input, output)) return false;
+        output[] = input[];
+    }
+    plan.run!inverse(output, scratch);
+    return true;
+}
+
+private enum realCapable(P, T) = is(P == FftRealPlan!T) || is(P == FftComplexPlan!T);
+
+private size_t realWork(bool inverse, P)(ref const P plan) @safe pure nothrow @nogc
+{
+    static if (__traits(hasMember, P, "realScratchLength")) return plan.realScratchLength;
+    else static if (inverse) return plan.scratchLength;
+    else return plan.forwardScratchLength;
+}
+
+private auto workspace(T)(size_t count) @safe pure nothrow
+{
+    return count ? new Complex!T[count] : null;
+}
+
+/++ Params:
+        T = float or double.
+        input = N complex samples, preserved unless used as output.
+        output = Exactly N unscaled bins, DC first. May equal input exactly.
+        W = Inferred mutable complex array type or typeof(null).
+        workspace = Disjoint workspace of at least fftWorkspaceLength!T(N)
+            complex elements. Holds temporary coefficients and scratch.
+    Returns: True on success. Invalid sizes or overlap return false before
+        writing. No allocation. Use a plan to reuse coefficients.
++/
+bool fftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
+    scope auto ref W workspace) @safe pure nothrow @nogc
+    if (scalar!T && is(W : Complex!T[]))
+{
+    scope Complex!T[] work = workspace;
+    return oneOffComplex!false(input, output, work);
+}
+
+/++ Params:
+        T = float or double.
+        input = N complex samples, preserved unless used as output.
+        output = Exactly N unscaled bins, DC first. May equal input exactly.
+    Returns: True on success, false for invalid lengths or overlap without
+        writing. Nonempty temporary storage uses the GC.
++/
+bool fftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe pure nothrow
+    if (scalar!T)
+{
+    const count = fftWorkspaceLength!T(input.length);
+    if (count == size_t.max || input.length != output.length) return false;
+    return fftInto(input, output, workspace!T(count));
+}
+
+/++ Params:
+        T = float or double.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N complex samples, preserved unless used as output.
+        output = Destination for N unscaled bins, DC first. May equal input exactly.
+        W = Inferred mutable complex array type or typeof(null).
+        scratch = Disjoint complex workspace of at least scratchLength.
+            Pass null for zero available elements.
+    Returns: True on success. Invalid sizes or overlap return false without
+        modifying output. No allocation.
++/
+bool fftInto(T, W)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input,
+    scope Complex!T[] output, scope auto ref W scratch) @safe pure nothrow @nogc
+    if (is(W : Complex!T[]))
+{
+    return complexInto!(false, T)(plan, input, output, scratch);
+}
+
 ///
 @safe unittest
 {
-    auto p = GeneralRealPlan!double(6);
+    auto plan = FftComplexPlan!double(7);
+    Sample[7] x, bins, scratch;
+    x[] = Sample(0, 0);
+    x[0] = Sample(1, 0);
+    assert(plan.fftInto(x, bins, scratch));
+    foreach (v; bins) assert(v == Sample(1, 0));
+    assert(plan.ifftInto(bins, bins, scratch));
+}
+
+/++ Params:
+        T = float or double.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N complex samples, preserved unless used as output.
+        output = Destination for N unscaled bins, DC first. May equal input exactly.
+    Returns: True on success. Invalid sizes or overlap return false without
+        modifying output. Allocates GC scratch when needed.
++/
+bool fftInto(T)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input,
+    scope Complex!T[] output) @safe pure nothrow
+{
+    if (!plan.length || input.length != plan.length || output.length != plan.length)
+        return false;
+    return fftInto(plan, input, output, workspace!T(plan.scratchLength));
+}
+
+/++ Params:
+        T = float or double.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N complex samples, preserved.
+    Returns: New GC array containing N unscaled bins, DC first.
+    Throws: Exception for an invalid plan or input length.
++/
+Complex!T[] fft(T)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input) @safe
+{
+    enforce(plan.length && input.length == plan.length, "Incorrect fft input length");
+    auto output = new Complex!T[plan.length];
+    enforce(fftInto(plan, input, output), "Invalid fft buffers");
+    return output;
+}
+
+/++ Params:
+        T = float or double.
+        input = N complex samples, preserved. N must be positive.
+    Returns: New GC array containing N unscaled bins, DC first.
+    Throws: Exception for unsupported or inconsistent lengths.
++/
+Complex!T[] fft(T)(scope const(Complex!T)[] input) @safe
+    if (scalar!T)
+{
+    auto plan = FftComplexPlan!T(input.length);
+    return fft(plan, input);
+}
+
+/++ Params:
+        T = float or double.
+        input = N bins in natural order, preserved unless used as output.
+        output = Exactly N normalized complex samples. May equal input exactly.
+        W = Inferred mutable complex array type or typeof(null).
+        workspace = Disjoint workspace of at least fftWorkspaceLength!T(N)
+            complex elements. Holds temporary coefficients and scratch.
+    Returns: True on success. Invalid sizes or overlap return false before
+        writing. No allocation. Use a plan to reuse coefficients.
++/
+bool ifftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
+    scope auto ref W workspace) @safe pure nothrow @nogc
+    if (scalar!T && is(W : Complex!T[]))
+{
+    scope Complex!T[] work = workspace;
+    return oneOffComplex!true(input, output, work);
+}
+
+/++ Params:
+        T = float or double.
+        input = N bins in natural order, preserved unless used as output.
+        output = Exactly N normalized complex samples. May equal input exactly.
+    Returns: True on success, false for invalid lengths or overlap without
+        writing. Nonempty temporary storage uses the GC.
++/
+bool ifftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe pure nothrow
+    if (scalar!T)
+{
+    const count = fftWorkspaceLength!T(input.length);
+    if (count == size_t.max || input.length != output.length) return false;
+    return ifftInto(input, output, workspace!T(count));
+}
+
+/++ Params:
+        T = float or double.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N bins in natural order, preserved unless used as output.
+        output = Destination for N normalized complex samples. May equal input exactly.
+        W = Inferred mutable complex array type or typeof(null).
+        scratch = Disjoint complex workspace of at least scratchLength.
+            Pass null for zero available elements.
+    Returns: True on success. Invalid sizes or overlap return false without
+        modifying output. No allocation.
++/
+bool ifftInto(T, W)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input,
+    scope Complex!T[] output, scope auto ref W scratch) @safe pure nothrow @nogc
+    if (is(W : Complex!T[]))
+{
+    return complexInto!(true, T)(plan, input, output, scratch);
+}
+
+/++ Params:
+        T = float or double.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N bins in natural order, preserved unless used as output.
+        output = Destination for N normalized complex samples. May equal input exactly.
+    Returns: True on success. Invalid sizes or overlap return false without
+        modifying output. Allocates GC scratch when needed.
++/
+bool ifftInto(T)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input,
+    scope Complex!T[] output) @safe pure nothrow
+{
+    if (!plan.length || input.length != plan.length || output.length != plan.length)
+        return false;
+    return ifftInto(plan, input, output, workspace!T(plan.scratchLength));
+}
+
+/++ Params:
+        T = float or double.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N bins in natural order, preserved.
+    Returns: New GC array containing N normalized complex samples.
+    Throws: Exception for an invalid plan or input length.
++/
+Complex!T[] ifft(T)(ref const FftComplexPlan!T plan, scope const(Complex!T)[] input) @safe
+{
+    enforce(plan.length && input.length == plan.length, "Incorrect ifft input length");
+    auto output = new Complex!T[plan.length];
+    enforce(ifftInto(plan, input, output), "Invalid ifft buffers");
+    return output;
+}
+
+/++ Params:
+        T = float or double.
+        input = N bins in natural order, preserved. N must be positive.
+    Returns: New GC array containing N normalized complex samples.
+    Throws: Exception for unsupported or inconsistent lengths.
++/
+Complex!T[] ifft(T)(scope const(Complex!T)[] input) @safe
+    if (scalar!T)
+{
+    auto plan = FftComplexPlan!T(input.length);
+    return ifft(plan, input);
+}
+
+/++ Params:
+        T = float or double.
+        input = N real samples, preserved.
+        output = Exactly N / 2 + 1 unscaled complex bins. Disjoint from input.
+        W = Inferred mutable complex array type or typeof(null).
+        workspace = Disjoint workspace of at least rfftWorkspaceLength!T(N)
+            complex elements. Holds temporary coefficients and scratch.
+    Returns: True on success. Invalid sizes or overlap return false before
+        writing. No allocation. Use a plan to reuse coefficients.
++/
+bool rfftInto(T, W)(scope const(T)[] input, scope Complex!T[] output,
+    scope auto ref W workspace) @safe pure nothrow @nogc
+    if (scalar!T && is(W : Complex!T[]))
+{
+    scope Complex!T[] work = workspace;
+    const spec = FftRealPlan!T.requirements(input.length);
+    if (!spec.length || output.length != input.length / 2 + 1) return false;
+    const count = totalWorkspace!T(spec.tableLength, spec.forwardScratchLength);
+    if (count == size_t.max || work.length < count || !disjoint(input, output) ||
+        !disjoint(work, input) || !disjoint(work, output)) return false;
+    auto tables = work[0 .. spec.tableLength];
+    spec.initialize(tables);
+    spec.forward(tables, input, output, work[spec.tableLength .. count]);
+    return true;
+}
+
+///
+@safe pure nothrow @nogc unittest
+{
+    double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
+    Sample[5] bins;
+    Sample[rfftWorkspaceLength!double(8)] work;
+    assert(rfftInto(x, bins, work));
+    assert(bins[0] == Sample(36, 0));
+}
+
+/++ Params:
+        T = float or double.
+        input = N real samples, preserved.
+        output = Exactly N / 2 + 1 unscaled complex bins. Disjoint from input.
+    Returns: True on success, false for invalid lengths or overlap without
+        writing. Nonempty temporary storage uses the GC.
++/
+bool rfftInto(T)(scope const(T)[] input, scope Complex!T[] output) @safe pure nothrow
+    if (scalar!T)
+{
+    const count = rfftWorkspaceLength!T(input.length);
+    if (count == size_t.max || output.length != input.length / 2 + 1) return false;
+    return rfftInto(input, output, workspace!T(count));
+}
+
+/++ Params:
+        T = float or double.
+        P = FftRealPlan!T or FftComplexPlan!T.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N real samples, preserved.
+        output = Destination for N / 2 + 1 unscaled bins. Disjoint from input.
+        W = Inferred mutable complex array type or typeof(null).
+        scratch = Disjoint complex workspace of at least forwardScratchLength on
+            a real plan or realScratchLength on a complex plan.
+            Pass null for zero available elements.
+    Returns: True on success. Invalid sizes or overlap return false without
+        modifying output. No allocation.
++/
+bool rfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
+    scope Complex!T[] output, scope auto ref W scratch) @safe pure nothrow @nogc
+    if (realCapable!(P, T) && is(W : Complex!T[]))
+{
+    scope Complex!T[] work = scratch;
+    if (!plan.length || input.length != plan.length || output.length != plan.length / 2 + 1 ||
+        work.length < realWork!false(plan) || !disjoint(input, output) ||
+        !disjoint(input, work) || !disjoint(output, work)) return false;
+    static if (is(P == FftComplexPlan!T)) plan.forwardReal(input, output, work);
+    else plan.forward(input, output, work);
+    return true;
+}
+
+///
+@safe unittest
+{
+    auto plan = FftRealPlan!double(6);
     double[6] x = [1, 0, 1, 0, 1, 0];
-    auto bins = new Sample[p.bins];
-    auto work = new Sample[p.scratchLength];
-    p.forward(x[], bins, work);
+    auto bins = new Sample[plan.bins];
+    auto scratch = new Sample[plan.scratchLength];
+    assert(plan.rfftInto(x, bins, scratch));
     assert(bins[3] == Sample(3, 0));
-    p.inverse(bins, x[], work);
+    assert(plan.irfftInto(bins, x, scratch));
     assert(x[] == [1.0, 0, 1, 0, 1, 0]);
 }
 
 /++ Params:
         T = float or double.
-        input = Nonempty slice of complex samples. Preserved.
-    Returns: A new Complex!T array of n unscaled bins, DC first.
-    Throws: Exception for unsupported sizes.
+        P = FftRealPlan!T or FftComplexPlan!T.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N real samples, preserved.
+        output = Destination for N / 2 + 1 unscaled bins. Disjoint from input.
+    Returns: True on success. Invalid sizes or overlap return false without
+        modifying output. Allocates GC scratch when needed.
 +/
-Complex!T[] fft(T)(scope const(Complex!T)[] input) @safe
-    if (scalar!T)
+bool rfftInto(P, T)(ref const P plan, scope const(T)[] input,
+    scope Complex!T[] output) @safe pure nothrow
+    if (realCapable!(P, T))
 {
-    if (!ComplexPlan!T.supports(input.length))
-    {
-        auto general = GeneralPlan!T(input.length);
-        auto output = input.dup;
-        general.forward(output, new Complex!T[general.scratchLength]);
-        return output;
-    }
-    auto plan = ComplexPlan!T(input.length);
-    auto result = new Complex!T[plan.length];
-    plan.forward(input, result);
-    return result;
+    if (!plan.length || input.length != plan.length || output.length != plan.length / 2 + 1)
+        return false;
+    return rfftInto(plan, input, output, workspace!T(realWork!false(plan)));
 }
 
 /++ Params:
         T = float or double.
-        input = Nonempty slice of natural-order complex bins. Preserved.
-    Returns: A new Complex!T array of n samples after normalized inversion.
-    Throws: Exception for unsupported sizes.
+        P = FftRealPlan!T or FftComplexPlan!T.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N real samples, preserved.
+    Returns: New GC array containing N / 2 + 1 unscaled bins.
+    Throws: Exception for an invalid plan or input length.
 +/
-Complex!T[] inverseFft(T)(scope const(Complex!T)[] input) @safe
-    if (scalar!T)
+Complex!T[] rfft(P, T)(ref const P plan, scope const(T)[] input) @safe
+    if (realCapable!(P, T))
 {
-    if (!ComplexPlan!T.supports(input.length))
-    {
-        auto general = GeneralPlan!T(input.length);
-        auto output = input.dup;
-        general.inverse(output, new Complex!T[general.scratchLength]);
-        return output;
-    }
-    auto plan = ComplexPlan!T(input.length);
-    auto result = new Complex!T[plan.length];
-    plan.inverse(input, result);
-    return result;
+    enforce(plan.length && input.length == plan.length, "Incorrect rfft input length");
+    auto output = new Complex!T[plan.length / 2 + 1];
+    enforce(rfftInto(plan, input, output), "Invalid rfft buffers");
+    return output;
 }
 
 /++ Params:
         T = float or double.
-        input = Nonempty slice of real samples. Preserved.
-    Returns: A new Complex!T array of floor(n/2)+1 unscaled bins, DC first.
-    Throws: Exception for unsupported sizes.
+        input = N real samples, preserved. N must be positive.
+    Returns: New GC array containing N / 2 + 1 unscaled bins.
+    Throws: Exception for unsupported or inconsistent lengths.
 +/
 Complex!T[] rfft(T)(scope const(T)[] input) @safe
     if (scalar!T)
 {
-    if (!ComplexPlan!T.supports(input.length))
-    {
-        auto general = GeneralRealPlan!T(input.length);
-        auto output = new Complex!T[general.bins];
-        general.forward(input, output, new Complex!T[general.forwardScratchLength]);
-        return output;
-    }
-    auto plan = RealPlan!T(input.length);
-    auto result = new Complex!T[plan.bins];
-    plan.forward(input, result);
-    return result;
+    auto plan = FftRealPlan!T(input.length);
+    return rfft(plan, input);
 }
 
 /++ Params:
         T = float or double.
-        input = Exactly floor(n/2)+1 nonnegative bins. Imaginary DC and Nyquist are ignored. Preserved.
-        n = Original positive sample count. For odd n the final bin is complex.
-    Returns: A new T array of n samples after normalized inversion.
-    Throws: Exception for unsupported sizes or inconsistent bin count.
+        input = N / 2 + 1 nonnegative bins, preserved.
+        output = Exactly N normalized real samples. Disjoint from input.
+        W = Inferred mutable complex array type or typeof(null).
+        workspace = Disjoint workspace of at least irfftWorkspaceLength!T(N)
+            complex elements. Holds temporary coefficients and scratch.
+    Returns: True on success. Invalid sizes or overlap return false before
+        writing. No allocation. Use a plan to reuse coefficients.
++/
+bool irfftInto(T, W)(scope const(Complex!T)[] input, scope T[] output,
+    scope auto ref W workspace) @safe pure nothrow @nogc
+    if (scalar!T && is(W : Complex!T[]))
+{
+    scope Complex!T[] work = workspace;
+    const spec = FftRealPlan!T.requirements(output.length);
+    if (!spec.length || input.length != output.length / 2 + 1) return false;
+    const count = totalWorkspace!T(spec.tableLength, spec.scratchLength);
+    if (count == size_t.max || work.length < count || !disjoint(input, output) ||
+        !disjoint(work, input) || !disjoint(work, output)) return false;
+    auto tables = work[0 .. spec.tableLength];
+    spec.initialize(tables);
+    spec.inverse(tables, input, output, work[spec.tableLength .. count]);
+    return true;
+}
+
+/++ Params:
+        T = float or double.
+        input = N / 2 + 1 nonnegative bins, preserved.
+        output = Exactly N normalized real samples. Disjoint from input.
+    Returns: True on success, false for invalid lengths or overlap without
+        writing. Nonempty temporary storage uses the GC.
++/
+bool irfftInto(T)(scope const(Complex!T)[] input, scope T[] output) @safe pure nothrow
+    if (scalar!T)
+{
+    const count = irfftWorkspaceLength!T(output.length);
+    if (count == size_t.max || input.length != output.length / 2 + 1) return false;
+    return irfftInto(input, output, workspace!T(count));
+}
+
+/++ Params:
+        T = float or double.
+        P = FftRealPlan!T or FftComplexPlan!T.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N / 2 + 1 nonnegative bins, preserved.
+        output = Destination for N normalized real samples. Disjoint from input.
+        W = Inferred mutable complex array type or typeof(null).
+        scratch = Disjoint complex workspace of at least scratchLength on
+            a real plan or realScratchLength on a complex plan.
+            Pass null for zero available elements.
+    Returns: True on success. Invalid sizes or overlap return false without
+        modifying output. No allocation.
++/
+bool irfftInto(P, T, W)(ref const P plan, scope const(Complex!T)[] input,
+    scope T[] output, scope auto ref W scratch) @safe pure nothrow @nogc
+    if (realCapable!(P, T) && is(W : Complex!T[]))
+{
+    scope Complex!T[] work = scratch;
+    if (!plan.length || input.length != plan.length / 2 + 1 || output.length != plan.length ||
+        work.length < realWork!true(plan) || !disjoint(input, output) ||
+        !disjoint(input, work) || !disjoint(output, work)) return false;
+    static if (is(P == FftComplexPlan!T)) plan.inverseReal(input, output, work);
+    else plan.inverse(input, output, work);
+    return true;
+}
+
+/++ Params:
+        T = float or double.
+        P = FftRealPlan!T or FftComplexPlan!T.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N / 2 + 1 nonnegative bins, preserved.
+        output = Destination for N normalized real samples. Disjoint from input.
+    Returns: True on success. Invalid sizes or overlap return false without
+        modifying output. Allocates GC scratch when needed.
++/
+bool irfftInto(P, T)(ref const P plan, scope const(Complex!T)[] input,
+    scope T[] output) @safe pure nothrow
+    if (realCapable!(P, T))
+{
+    if (!plan.length || input.length != plan.length / 2 + 1 || output.length != plan.length)
+        return false;
+    return irfftInto(plan, input, output, workspace!T(realWork!true(plan)));
+}
+
+/++ Params:
+        T = float or double.
+        P = FftRealPlan!T or FftComplexPlan!T.
+        plan = Plan for N samples. Its coefficients are reused.
+        input = N / 2 + 1 nonnegative bins, preserved.
+    Returns: New GC array containing N normalized real samples.
+    Throws: Exception for an invalid plan or input length.
++/
+T[] irfft(P, T)(ref const P plan, scope const(Complex!T)[] input) @safe
+    if (realCapable!(P, T))
+{
+    enforce(plan.length && input.length == plan.length / 2 + 1, "Incorrect irfft input length");
+    auto output = new T[plan.length];
+    enforce(irfftInto(plan, input, output), "Invalid irfft buffers");
+    return output;
+}
+
+/++ Params:
+        T = float or double.
+        input = N / 2 + 1 nonnegative bins, preserved.
+        n = Original positive real sample count N.
+    Returns: New GC array containing N normalized real samples.
+    Throws: Exception for unsupported or inconsistent lengths.
 +/
 T[] irfft(T)(scope const(Complex!T)[] input, size_t n) @safe
     if (scalar!T)
 {
     enforce(input.length == n / 2 + 1, "Incorrect half-spectrum length");
-    if (!ComplexPlan!T.supports(n))
-    {
-        auto general = GeneralRealPlan!T(n);
-        auto output = new T[general.length];
-        general.inverse(input, output, new Complex!T[general.scratchLength]);
-        return output;
-    }
-    auto plan = RealPlan!T(n);
-    auto result = new T[plan.length];
-    plan.inverse(input, result, new Complex!T[plan.scratchLength]);
-    return result;
+    auto plan = FftRealPlan!T(n);
+    return irfft(plan, input);
 }
 
 ///
@@ -1527,15 +1669,15 @@ T[] irfft(T)(scope const(Complex!T)[] input, size_t n) @safe
     import std.exception : assertThrown;
     import std.math : abs, cos, PI, sin;
 
-    assertThrown(FftPlan(0));
-    assertThrown(FftPlan(6));
+    assertThrown(FftComplexPlan!double(0));
+    assert(!FftComplexPlan!double(6).hasUnordered);
     foreach (n; [1, 2, 4, 8, 32, 64])
     {
-        auto plan = FftPlan(n);
+        auto plan = FftComplexPlan!double(n);
         auto x = new Sample[n];
         foreach (i, ref z; x) z = Sample(i % 5 - 2.0, i % 7 - 3.0);
         auto original = x.dup;
-        plan.forward(x);
+        assert(plan.fftInto(x, x, null));
         foreach (k, actual; x)
         {
             auto expected = Sample(0, 0);
@@ -1547,7 +1689,7 @@ T[] irfft(T)(scope const(Complex!T)[] input, size_t n) @safe
             assert(abs(actual.re - expected.re) < 1e-10);
             assert(abs(actual.im - expected.im) < 1e-10);
         }
-        plan.inverse(x);
+        assert(plan.ifftInto(x, x, null));
         foreach (i, z; x)
         {
             assert(abs(z.re - original[i].re) < 1e-12);
@@ -1563,6 +1705,7 @@ T[] irfft(T)(scope const(Complex!T)[] input, size_t n) @safe
     Sample[8] x;
     x[] = Sample(0, 0);
     x[1] = Sample(1, 0);
-    FftPlan(8).forward(x[]);
+    auto plan = FftComplexPlan!double(8);
+    assert(plan.fftInto(x[], x[], null));
     foreach (z; x) assert(abs(z.re * z.re + z.im * z.im - 1) < 1e-14);
 }

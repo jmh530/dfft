@@ -4,7 +4,7 @@ import std.math : abs;
 
 void main() @safe pure nothrow @nogc
 {
-    enum layout = GeneralRealPlan!double.requirements(22);
+    enum layout = FftRealPlan!double.requirements(22);
     static assert(layout.length == 22);
     Sample[layout.tableLength] tables;
     Sample[layout.bins] bins;

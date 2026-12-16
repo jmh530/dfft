@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Consolidated the native plans into `FftComplexPlan!T` and `FftRealPlan!T`. Their `requirements(n)` queries return `FftComplexSpec!T` and `FftRealSpec!T`. Powers of two use radix two internally.
+- Replaced `inverseFft` with `ifft`. Use `plan.fftInto(x, x, scratch)` for in-place complex execution or `plan.fftInto(x, bins, scratch)` for a separate result. All four transforms have one-off and prepared allocating and checked destination forms.
+- For real data on a complex plan, use `realBins` and `realScratchLength`. Its `bins` now counts the full complex spectrum.
+- Check `hasUnordered` before using `fftUnordered` and `ifftUnordered`. Moved custom kernel integration to the experimental `dfft_backend.BackendPlan` adapter.
+
 ## 0.2.0 (2026-12-14)
 
 The one-off transforms now accept arbitrary positive lengths that fit the required storage. For repeated transforms, use the new general plans or supply your own tables and workspace. The original power-of-two plans retain their length and storage contracts. The backend interface and unordered operations remain experimental.

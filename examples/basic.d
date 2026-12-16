@@ -11,17 +11,17 @@ void main() @safe
     auto restored = irfft(spectrum, samples.length);
     foreach (i, v; samples) assert(isClose(restored[i], v));
 
-    auto plan = RealPlan!double(samples.length);
+    auto plan = FftRealPlan!double(samples.length);
     auto scratch = new Sample[plan.scratchLength];
-    plan.forward(samples[], spectrum);
-    plan.inverse(spectrum, restored, scratch);
+    if (!plan.rfftInto(samples[], spectrum, null)) assert(0, "Invalid FFT buffers");
+    if (!plan.irfftInto(spectrum, restored, scratch)) assert(0, "Invalid FFT buffers");
 
-    immutable complexPlan = ComplexPlan!float(4);
+    immutable complexPlan = FftComplexPlan!float(4);
     Complex!float[4] x, y;
     x[] = Complex!float(1, 0);
-    complexPlan.forward(x[], y[]);
+    if (!complexPlan.fftInto(x[], y[], null)) assert(0, "Invalid FFT buffers");
     assert(y[0] == Complex!float(4, 0));
-    complexPlan.inverse(y[]);
+    if (!complexPlan.ifftInto(y[], y[], null)) assert(0, "Invalid FFT buffers");
     assert(x == y);
-    assert(inverseFft(fft(x[])) == x[]);
+    assert(ifft(fft(x[])) == x[]);
 }
