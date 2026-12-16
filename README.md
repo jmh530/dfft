@@ -1,6 +1,6 @@
 # dfft
 
-One-dimensional Fourier transforms for D, using Phobos only. The library accepts **any positive transform length** that fits the required storage and preserves `float` or `double` precision.
+One-dimensional Fourier transforms for D. The core uses Phobos only. The library accepts **any positive transform length** that fits the required storage and preserves `float` or `double` precision.
 
 This checkout contains the [unreleased two-plan API](CHANGELOG.md). Use `FftComplexPlan!T` for full complex transforms and `FftRealPlan!T` for real signals. Both choose the algorithm from the length. Their pointer-free specifications are `FftComplexSpec!T` and `FftRealSpec!T`. The external backend adapter and unordered operations are experimental.
 
@@ -29,6 +29,7 @@ Run `dub build` and `dub test` from this directory. See the [complete example](e
 | --- | --- | --- |
 | New GC result | `rfft(x[])` | `plan.rfft(x)` |
 | Phobos allocator | `makeRfft(allocator, x)` | `plan.makeRfft(allocator, x)` |
+| Optional Mir reference counting | `rcRfft(x)` | `plan.rcRfft(x)` |
 | Existing destination | `rfftInto(x, bins)` | `plan.rfftInto(x, bins)` |
 | All temporary storage supplied | `rfftInto(x, bins, work)` | `plan.rfftInto(x, bins, scratch)` |
 
@@ -41,6 +42,32 @@ The [fixed array and Mallocator example](examples/results.d) shows both round tr
 For a custom table owner, pass a storage type or factory to `prepareFft!Owner(FftRealPlan!double.requirements(n))`. Check the returned plan's `length` for zero before use. The factory receives a complex element count. The plan borrows a fresh slice on each call so inline storage can move safely. See the [inline and move-only C heap owners](tests/allocation.d). For existing buffers, use the specification directly as shown below.
 
 The `Into` calls return false on invalid dimensions, insufficient workspace or prohibited overlap, leaving the destination unchanged. Check the return value before using the result. Keep all buffers disjoint except that complex transforms allow identical input and output for in-place execution. Omit workspace to permit GC allocation. Pass an explicit buffer or `null` for allocation-free execution. Explicit `null` means zero available elements.
+
+### Reference-counted results
+
+Add `mir-algorithm` to the calling project and import `dfft_mir` for `rcFft`, `rcIfft`, `rcRfft` and `rcIrfft`. Native arrays and Mir `RCArray` inputs produce an `RCArray`. Contiguous one-dimensional Mir slices produce an RC slice. Invalid lengths return empty results. Each call uses reference counting for the result and any temporary storage. Table ownership is independent.
+
+```d
+import dfft;
+import dfft_mir;
+import mir.rc.array : RCArray;
+import std.math : abs;
+
+void main() @safe @nogc
+{
+    double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
+    auto spec = FftRealPlan!double.requirements(x.length);
+    auto plan = prepareFft!RCArray(spec);
+    assert(plan.length == 8);
+    auto bins = plan.rcRfft(x);
+    assert(bins.length == 5);
+    auto back = plan.rcIrfft(bins);
+    assert(back.length == x.length);
+    foreach (i, v; back[]) assert(abs(v - x[i]) < 1e-12);
+}
+```
+
+See [the optional Mir tests](tests/mir_results.d) for `rcslice` table storage and vector results. To use the native functions with Mir storage, pass `array[]` or a contiguous vector's `lightScope.field` while its owner is alive.
 
 ## Reuse storage at arbitrary lengths
 
