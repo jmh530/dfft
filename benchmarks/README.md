@@ -1,6 +1,16 @@
 # Validation and performance · 2026-12-13
 
-Post-v0.2.0 investigations cover [strided transforms and Mir views](stride.md), [FFT specifications and table ownership](ownership.md) and [generic table owners](prepare.md).
+The native API has since been consolidated into [two plans](../README.md). The comparison drivers and ownership, allocation and UFCS prototypes in this directory measure the API from v0.2.0. They intentionally import the former type names and overloads. Reproduce those experiments against their original source from the checkout root. The current backend check, `kiss_check.d`, uses `-Isource` and the separate `dfft_backend` adapter.
+
+```sh
+mkdir -p build/baseline-v020
+git show v0.2.0:source/dfft.d > build/baseline-v020/dfft.d
+ldc2 -preview=dip1000 -i -Ibuild/baseline-v020 -Ibenchmarks -run benchmarks/plan_ops_check.d
+```
+
+For the historical drivers, replace `-Isource` with `-Ibuild/baseline-v020` and any `-Jsource` with `-Jbuild/baseline-v020` in the linked commands.
+
+Start with [the two-plan investigation](consolidation.md) and [prepared and one-off FFT calls using UFCS](plan_ops.md). Earlier post-v0.2.0 investigations cover [strided transforms and Mir views](stride.md), [FFT specifications and table ownership](ownership.md), [generic table owners](prepare.md), [static array results](static_fft.md) and one-off allocation policies for [real](real_storage.md) and [complex](complex_storage.md) transforms.
 
 For the development version after v0.1.0, see [arbitrary-length results](general.md), [Bluestein padding](padding.md), [radix seven](seven.md), [mixed radix four](four.md), [power-of-two stage fusion](stages.md), [blocked bit reversal with updated external comparisons](reorder.md), [DPosterior diagnostics](downstream.md) and [caller-owned tables](storage.md). The rest of this page describes v0.1.0.
 
