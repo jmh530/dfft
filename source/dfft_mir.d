@@ -1,15 +1,16 @@
-/// Optional reference-counted results. Instantiating these functions requires mir-algorithm.
+/// Contiguous Mir buffers and optional reference-counted FFT results.
 module dfft_mir;
 
 import dfft;
 import std.complex : Complex;
-import std.traits : Unqual, isDynamicArray;
+import std.traits : Unqual, isArray, isDynamicArray;
 
 private template Scalar(E : Complex!T, T) { alias Scalar = T; }
 
 private auto vector(A)(return scope ref A input)
 {
-    static if (isDynamicArray!(typeof(input[]))) return input[];
+    static if (is(A == typeof(null))) return null;
+    else static if (isDynamicArray!(typeof(input[]))) return input[];
     else
     {
         import mir.ndslice.slice : Contiguous;
@@ -46,7 +47,7 @@ auto rcFft(A)(scope auto ref A input) @safe @nogc
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = fftWorkspaceLength!T(x.length);
-    return transform!(fftInto, Complex!T, T, A)(x,
+    return transform!(dfft.fftInto, Complex!T, T, A)(x,
         x.length, count);
 }
 
@@ -67,7 +68,7 @@ auto rcFft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
     bool execute(scope const(Complex!T)[] a, scope Complex!T[] b, scope Complex!T[] w)
         @safe @nogc
     {
-        return fftInto(plan, a, b, w);
+        return dfft.fftInto(plan, a, b, w);
     }
     const count = plan.scratchLength;
     return transform!(execute, Complex!T, T, A)(x,
@@ -86,7 +87,7 @@ auto rcIfft(A)(scope auto ref A input) @safe @nogc
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = fftWorkspaceLength!T(x.length);
-    return transform!(ifftInto, Complex!T, T, A)(x,
+    return transform!(dfft.ifftInto, Complex!T, T, A)(x,
         x.length, count);
 }
 
@@ -107,7 +108,7 @@ auto rcIfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
     bool execute(scope const(Complex!T)[] a, scope Complex!T[] b, scope Complex!T[] w)
         @safe @nogc
     {
-        return ifftInto(plan, a, b, w);
+        return dfft.ifftInto(plan, a, b, w);
     }
     const count = plan.scratchLength;
     return transform!(execute, Complex!T, T, A)(x,
@@ -126,7 +127,7 @@ auto rcRfft(A)(scope auto ref A input) @safe @nogc
     scope x = vector(input);
     alias T = Unqual!(typeof(x[0]));
     const count = rfftWorkspaceLength!T(x.length);
-    return transform!(rfftInto, Complex!T, T, A)(x,
+    return transform!(dfft.rfftInto, Complex!T, T, A)(x,
         x.length / 2 + 1, count);
 }
 
@@ -147,7 +148,7 @@ auto rcRfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
     bool execute(scope const(T)[] a, scope Complex!T[] b, scope Complex!T[] w)
         @safe @nogc
     {
-        return rfftInto(plan, a, b, w);
+        return dfft.rfftInto(plan, a, b, w);
     }
     static if (__traits(hasMember, P, "realScratchLength")) const count = plan.realScratchLength;
     else const count = plan.forwardScratchLength;
@@ -168,7 +169,7 @@ auto rcIrfft(A)(scope auto ref A input, size_t n) @safe @nogc
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     const count = irfftWorkspaceLength!T(n);
-    return transform!(irfftInto, T, T, A)(x,
+    return transform!(dfft.irfftInto, T, T, A)(x,
         x.length == n / 2 + 1 ? n : 0, count);
 }
 
@@ -189,10 +190,199 @@ auto rcIrfft(P, A)(ref const P plan, scope auto ref A input) @safe @nogc
     bool execute(scope const(Complex!T)[] a, scope T[] b, scope Complex!T[] w)
         @safe @nogc
     {
-        return irfftInto(plan, a, b, w);
+        return dfft.irfftInto(plan, a, b, w);
     }
     static if (__traits(hasMember, P, "realScratchLength")) const count = plan.realScratchLength;
     else const count = plan.scratchLength;
     return transform!(execute, T, T, A)(x,
         x.length == plan.length / 2 + 1 ? plan.length : 0, count);
 }
+
+// Slice.field is available only for contiguous views. Check rank and
+// layout before asking Mir to instantiate it.
+private template isVector(A)
+{
+    static if (!is(A == struct) || !is(typeof(A.init[])))
+        enum isVector = false;
+    else static if (isDynamicArray!(typeof(A.init[])))
+        enum isVector = true;
+    else static if (is(typeof(A.N)) && is(typeof(A.kind)))
+        enum isVector = A.N == 1 && A.kind == typeof(A.kind).contiguous &&
+            is(typeof(A.init.lightScope.field) : E[], E);
+    else enum isVector = false;
+}
+
+private enum buffer(A) = isArray!A || isVector!A;
+
+private template Operations(alias operation, alias allocate, alias execute, bool inverseReal = false)
+{
+    static if (inverseReal)
+    {
+        /++ Params:
+                A = Contiguous Mir vector or RCArray of complex bins.
+                input = Preserved half spectrum of n / 2 + 1 bins.
+                n = Original positive real sample count.
+            Returns: GC array of n normalized samples.
+            Throws: Exception for unsupported or inconsistent lengths.
+        +/
+        auto result(A)(scope auto ref A input, size_t n)
+            if (isVector!A)
+        {
+            return operation(vector(input), n);
+        }
+
+        /++ Params:
+                B = Phobos allocator type.
+                A = Contiguous Mir vector or RCArray of complex bins.
+                allocator = Supplies the result and temporary storage.
+                input = Preserved half spectrum of n / 2 + 1 bins.
+                n = Original positive real sample count.
+            Returns: Native array of n normalized samples to dispose with allocator,
+                or null for invalid lengths or short allocations.
+            Throws: Propagates allocator exceptions.
+        +/
+        auto make(B, A)(ref B allocator, scope auto ref A input, size_t n)
+            if (isVector!A)
+        {
+            return allocate(allocator, vector(input), n);
+        }
+    }
+    else
+    {
+        /++ Params:
+                A = Contiguous Mir vector or RCArray of float, double or complex values.
+                input = N samples or complex bins, preserved. N must be positive.
+            Returns: GC array of N elements, or N / 2 + 1 complex bins for rfft.
+            Throws: Exception for unsupported lengths.
+        +/
+        auto result(A)(scope auto ref A input)
+            if (isVector!A)
+        {
+            return operation(vector(input));
+        }
+
+        /++ Params:
+                B = Phobos allocator type.
+                A = Contiguous Mir vector or RCArray.
+                allocator = Supplies the result and temporary storage.
+                input = N samples or complex bins, preserved.
+            Returns: Native array of N elements or N / 2 + 1 bins for makeRfft.
+                Dispose with allocator. Invalid lengths and short allocations return null.
+            Throws: Propagates allocator exceptions.
+        +/
+        auto make(B, A)(ref B allocator, scope auto ref A input)
+            if (isVector!A)
+        {
+            return allocate(allocator, vector(input));
+        }
+    }
+
+    /++ Params:
+            P = Compatible prepared plan type.
+            A = Contiguous Mir vector or RCArray.
+            plan = Plan for N samples.
+            input = N samples or bins, or N / 2 + 1 bins for irfft. Preserved.
+        Returns: GC array of N elements, or N / 2 + 1 complex bins for rfft.
+        Throws: Exception for an invalid plan or inconsistent lengths.
+    +/
+    auto preparedResult(P, A)(ref const P plan, scope auto ref A input)
+        if (__traits(hasMember, P, "scratchLength") && isVector!A)
+    {
+        return operation(plan, vector(input));
+    }
+
+    /++ Params:
+            P = Compatible prepared plan type.
+            B = Phobos allocator type.
+            A = Contiguous Mir vector or RCArray.
+            plan = Plan for N samples.
+            allocator = Supplies the result and scratch.
+            input = N samples or bins, or N / 2 + 1 bins for makeIrfft. Preserved.
+        Returns: Native array of N elements or N / 2 + 1 bins for makeRfft.
+            Dispose with allocator. Invalid lengths and short allocations return null.
+        Throws: Propagates allocator exceptions.
+    +/
+    auto preparedMake(P, B, A)(ref const P plan, ref B allocator, scope auto ref A input)
+        if (__traits(hasMember, P, "scratchLength") && isVector!A)
+    {
+        return allocate(plan, allocator, vector(input));
+    }
+
+    /++ Params:
+            A, B = Native array, contiguous Mir vector or RCArray types.
+            W = Optional workspace buffer type or typeof(null).
+            input = N samples or bins, or N / 2 + 1 bins for irfftInto.
+            output = Mutable destination of N elements or N / 2 + 1 bins for
+                rfftInto. Only full complex transforms allow identical input and output.
+            work = Disjoint complex workspace for tables and scratch. Omit to
+                use the GC, or pass null for zero available elements.
+        Returns: True on success. Invalid sizes and prohibited overlap return
+            false before writing.
+    +/
+    bool into(A, B, W...)(scope auto ref A input, scope auto ref B output,
+        scope auto ref W work)
+        if (accepts!(A, B, W))
+    {
+        static if (!W.length) return execute(vector(input), vector(output));
+        else return execute(vector(input), vector(output), vector(work[0]));
+    }
+
+    /++ Params:
+            P = Compatible prepared plan type.
+            plan = Plan for N samples.
+            A, B = Native array, contiguous Mir vector or RCArray types.
+            W = Optional scratch buffer type or typeof(null).
+            input = N samples or bins, or N / 2 + 1 bins for irfftInto.
+            output = Mutable destination of N elements or N / 2 + 1 bins for
+                rfftInto. Only full complex transforms allow identical input and output.
+            work = Disjoint complex scratch. Omit to use the GC, or pass null
+                for zero available elements.
+        Returns: True on success. Invalid sizes and prohibited overlap return
+            false before writing.
+    +/
+    bool preparedInto(P, A, B, W...)(ref const P plan, scope auto ref A input,
+        scope auto ref B output, scope auto ref W work)
+        if (__traits(hasMember, P, "scratchLength") && accepts!(A, B, W))
+    {
+        static if (!W.length) return execute(plan, vector(input), vector(output));
+        else return execute(plan, vector(input), vector(output), vector(work[0]));
+    }
+
+    private enum accepts(A, B, W...) = buffer!A && buffer!B &&
+        (W.length == 0 || W.length == 1 && (buffer!(W[0]) || is(W[0] == typeof(null)))) &&
+        (isVector!A || isVector!B || W.length == 1 && isVector!(W[0]));
+}
+
+// Alias each overload separately so imports of dfft and dfft_mir merge
+// without hiding or duplicating the native operations.
+private alias FftOps = Operations!(dfft.fft, dfft.makeFft, dfft.fftInto);
+alias fft = FftOps.result;
+alias fft = FftOps.preparedResult;
+alias makeFft = FftOps.make;
+alias makeFft = FftOps.preparedMake;
+alias fftInto = FftOps.into;
+alias fftInto = FftOps.preparedInto;
+
+private alias IfftOps = Operations!(dfft.ifft, dfft.makeIfft, dfft.ifftInto);
+alias ifft = IfftOps.result;
+alias ifft = IfftOps.preparedResult;
+alias makeIfft = IfftOps.make;
+alias makeIfft = IfftOps.preparedMake;
+alias ifftInto = IfftOps.into;
+alias ifftInto = IfftOps.preparedInto;
+
+private alias RfftOps = Operations!(dfft.rfft, dfft.makeRfft, dfft.rfftInto);
+alias rfft = RfftOps.result;
+alias rfft = RfftOps.preparedResult;
+alias makeRfft = RfftOps.make;
+alias makeRfft = RfftOps.preparedMake;
+alias rfftInto = RfftOps.into;
+alias rfftInto = RfftOps.preparedInto;
+
+private alias IrfftOps = Operations!(dfft.irfft, dfft.makeIrfft, dfft.irfftInto, true);
+alias irfft = IrfftOps.result;
+alias irfft = IrfftOps.preparedResult;
+alias makeIrfft = IrfftOps.make;
+alias makeIrfft = IrfftOps.preparedMake;
+alias irfftInto = IrfftOps.into;
+alias irfftInto = IrfftOps.preparedInto;

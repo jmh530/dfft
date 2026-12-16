@@ -48,6 +48,42 @@ For a custom table owner, pass a storage type or factory to `prepareFft!Owner(Ff
 
 The `Into` calls return false on invalid dimensions, insufficient workspace or prohibited overlap, leaving the destination unchanged. Check the return value before using the result. Keep all buffers disjoint except that complex transforms allow identical input and output for in-place execution. Omit workspace to permit GC allocation. Pass an explicit buffer or `null` for allocation-free execution. Explicit `null` means zero available elements.
 
+### Mir buffers
+
+Add `mir-algorithm` to the calling project and import both `dfft` and `dfft_mir`. Pass an `RCArray` or a contiguous one-dimensional Mir slice directly to the one-off and prepared transforms. The adapter borrows the underlying array for the call. Strided views and higher-dimensional slices are unsupported.
+
+The operation determines who owns the result. For Mir inputs, `rfft` returns a native GC array, `makeRfft` returns a native array owned by the supplied allocator, and `rcRfft` returns reference-counted storage. With `rfftInto`, mix native and Mir buffers for input, destination and workspace. The other three transforms follow the same rules.
+
+```d
+import dfft;
+import dfft_mir;
+import mir.ndslice.allocation : rcslice;
+import mir.rc.array : RCArray;
+import std.exception : enforce;
+import std.math : abs;
+
+void main() @safe
+{
+    auto x = rcslice!double(7);
+    foreach (i; 0 .. x.length) x[i] = i + 1;
+    auto bins = rfft(x);
+    static assert(is(typeof(bins) == Sample[]));
+    auto back = irfft(bins, x.length);
+
+    auto plan = FftRealPlan!double(x.length);
+    auto half = RCArray!Sample(plan.bins);
+    auto scratch = rcslice!Sample(plan.scratchLength);
+    double[7] restored;
+    enforce(plan.rfftInto(x, half, scratch));
+    enforce(plan.irfftInto(half, restored, scratch));
+    foreach (i, v; restored)
+    {
+        assert(abs(v - x[i]) < 1e-12);
+        assert(abs(back[i] - x[i]) < 1e-12);
+    }
+}
+```
+
 ### Reference-counted results
 
 Add `mir-algorithm` to the calling project and import `dfft_mir` for `rcFft`, `rcIfft`, `rcRfft` and `rcIrfft`. Native arrays and Mir `RCArray` inputs produce an `RCArray`. Contiguous one-dimensional Mir slices produce an RC slice. Invalid lengths return empty results. Each call uses reference counting for the result and any temporary storage. Table ownership is independent.
@@ -72,7 +108,7 @@ void main() @safe @nogc
 }
 ```
 
-See [the optional Mir tests](tests/mir_results.d) for `rcslice` table storage and vector results. To use the native functions with Mir storage, pass `array[]` or a contiguous vector's `lightScope.field` while its owner is alive.
+See the optional tests for [Mir buffers and custom allocators](tests/mir_buffers.d) and [reference-counted tables and results](tests/mir_results.d).
 
 ## Reuse storage at arbitrary lengths
 

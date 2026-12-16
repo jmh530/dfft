@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added optional `dfft_mir` functions for reference-counted arrays and contiguous vectors. The native module still builds with Phobos alone.
+- Accept contiguous Mir vectors and `RCArray` directly in one-off and prepared transforms when both modules are imported. The `Into` functions also accept Mir destinations and workspace.
 - Added fixed-array results for one-off and prepared transforms, including `irfft!N` and `plan.irfft!N` for a known real length. Pass slices to `fft`, `ifft` and `rfft` for dynamic results. `plan.irfft(bins)` still returns a dynamic array.
 - Use `makeFft`, `makeIfft`, `makeRfft` and `makeIrfft` with a Phobos allocator. Choose reusable table storage separately with `prepareFft!Owner`.
 - Consolidated the native plans into `FftComplexPlan!T` and `FftRealPlan!T`. Their `requirements(n)` queries return `FftComplexSpec!T` and `FftRealSpec!T`. Powers of two use radix two internally.
