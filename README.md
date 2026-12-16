@@ -235,15 +235,37 @@ int main() @safe
 
 All counts below are in `Complex!T` elements. A workspace for a one-off call includes tables and scratch. A plan already holds the tables. Use the inverse requirement for a buffer shared by sequential forward and inverse calls.
 
-| Transform | One-off workspace | Prepared scratch |
-| --- | --- | --- |
-| Complex, either direction | `fftWorkspaceLength!T(n)` | `plan.scratchLength` |
-| Real forward | `rfftWorkspaceLength!T(n)` | `plan.forwardScratchLength` |
-| Real inverse | `irfftWorkspaceLength!T(n)` | `plan.scratchLength` |
+| Transform | One-off workspace | Real plan scratch | Complex plan scratch |
+| --- | --- | --- | --- |
+| `fftInto`, `ifftInto` | `fftWorkspaceLength!T(n)` | Unsupported | `plan.scratchLength` |
+| `rfftInto` | `rfftWorkspaceLength!T(n)` | `plan.forwardScratchLength` | `plan.realScratchLength` |
+| `irfftInto` | `irfftWorkspaceLength!T(n)` | `plan.scratchLength` | `plan.realScratchLength` |
 
 One-off workspace queries return `size_t.max` for invalid or overflowing lengths. A singleton needs zero. For repeated real transforms, [the real plan](examples/packed.d) packs even inputs into a half-length complex transform and handles odd inputs at full length.
 
 A [complex plan](examples/general.d) can also reuse its full-length coefficients for real data. Use `plan.realBins` and `plan.realScratchLength` for both real operations on this plan. Its `plan.bins` always equals the full complex length.
+
+For eight real samples, a real plan needs zero scratch elements for the forward transform and four for the inverse. A complex plan needs eight for either real transform, even though its complex transforms need zero.
+
+```d
+import dfft;
+import std.math : abs;
+
+int main() @safe
+{
+    auto plan = FftComplexPlan!double(8);
+    double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
+    auto bins = new Sample[plan.realBins];
+    auto work = new Sample[plan.realScratchLength];
+    if (!plan.rfftInto(x, bins, work)) return 1;
+    double[8] back;
+    if (!plan.irfftInto(bins, back, work)) return 1;
+    foreach (i, v; back) assert(abs(v - x[i]) < 1e-12);
+    return 0;
+}
+```
+
+Changing the table owner preserves these queries and operations. Use `plan.spec` to retrieve the pointer-free requirements from an existing plan. For example, `prepareFft!RCArray(plan.spec)` builds a new plan with separately initialized RC tables. A complex plan also supports the same unordered pair whenever `plan.hasUnordered` is true.
 
 The native implementation uses radix two for powers of two, mixed radix for other lengths with prime factors drawn from 2, 3, 5 and 7, and Bluestein convolution otherwise. The one-off functions select the same algorithms and automatically use the packed real path for every even length.
 

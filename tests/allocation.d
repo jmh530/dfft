@@ -292,6 +292,48 @@ private struct HeapTables(Z)
     }
 }
 
+private void checkQueries(P)(ref const P plan) @safe pure nothrow @nogc
+{
+    assert(P.supports(plan.length));
+    assert(plan.spec == P.requirements(plan.length));
+    assert(plan.bins == plan.spec.bins);
+    assert(plan.forwardScratchLength == plan.spec.forwardScratchLength);
+    assert(plan.scratchLength == plan.spec.scratchLength);
+    static if (is(typeof(plan.spec) == FftComplexSpec!double))
+    {
+        assert(plan.realBins == plan.spec.realBins);
+        assert(plan.realScratchLength == plan.spec.realScratchLength);
+    }
+}
+
+private void checkPlanInterface(size_t n)() @safe
+{
+    auto cp = FftComplexPlan!double(n);
+    auto rp = FftRealPlan!double(n);
+    alias Tables = InlineTables!(Sample, 128);
+    auto original = prepareFft!Tables(cp.spec);
+    auto owned = original;
+    destroy(original);
+    auto realOwned = prepareFft!Tables(rp.spec);
+    checkQueries(cp);
+    checkQueries(rp);
+    checkQueries(owned);
+    checkQueries(realOwned);
+    assert(owned.spec == cp.spec && realOwned.spec == rp.spec);
+    assert(owned.hasUnordered == cp.hasUnordered);
+    Sample[n] data;
+    foreach (i, ref v; data) v = Sample(i + 1, 1);
+    const saved = data;
+    auto expected = data;
+    assert(!owned.fftUnordered(data[1 .. $]));
+    assert(!owned.ifftUnordered(data[1 .. $]));
+    assert(data == saved);
+    assert(owned.fftUnordered(data) == cp.fftUnordered(expected));
+    assert(data == expected);
+    assert(owned.ifftUnordered(data) == cp.ifftUnordered(expected));
+    foreach (i, v; data) assert(abs(v - saved[i]) < 1e-12);
+}
+
 private void checkInlineResults() @safe
 {
     enum spec = FftRealPlan!double.requirements(8);
@@ -319,11 +361,20 @@ private void checkOwners() @system @nogc
     foreach (v; back) assert(abs(v - 1) < 1e-12);
     auto shortPlan = prepareFft!(InlineTables!(Sample, 1))(spec);
     assert(!shortPlan.length);
+    auto invalid = prepareFft!(InlineTables!(Sample, 1))(FftComplexPlan!double.requirements(8));
+    Sample[8] untouched;
+    untouched[] = Sample(2, 1);
+    assert(!invalid.hasUnordered && !invalid.fftUnordered(untouched));
+    assert(!invalid.ifftUnordered(untouched));
+    foreach (v; untouched) assert(v == Sample(2, 1));
     {
         auto heap = prepareFft!HeapTables(FftComplexPlan!double.requirements(8));
         auto moved = move(heap);
         Sample[8] data;
         data[] = Sample(1, 0);
+        assert(moved.fftUnordered(data));
+        assert(data[0] == Sample(8, 0));
+        assert(moved.ifftUnordered(data));
         auto spectrum = moved.makeFft(Mallocator.instance, data);
         scope(exit) Mallocator.instance.dispose(spectrum);
         auto restored = moved.makeIfft(Mallocator.instance, spectrum);
@@ -339,6 +390,7 @@ private void checkOwners() @system @nogc
 
 void main()
 {
+    static foreach (n; [1, 7, 8, 11, 22]) checkPlanInterface!n();
     checkOwners();
     checkInlineResults();
     checkCleanup();

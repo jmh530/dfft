@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- All prepared plans expose `spec` and `forwardScratchLength`. Complex plans with custom table owners also expose `hasUnordered`, `fftUnordered` and `ifftUnordered`.
 - All four `dfft_mir` RC transforms now return `RCArray`, including prepared calls with Mir slice inputs. Use `bins.asSlice` for a Mir vector that shares ownership. Only use `bins[]` while an owner remains alive. The native module still builds with Phobos alone.
 - Accept contiguous Mir vectors and `RCArray` directly in one-off and prepared transforms when both modules are imported. The `Into` functions also accept Mir destinations and workspace.
 - Added fixed-array results for one-off and prepared transforms, including `irfft!N` and `plan.irfft!N` for a known real length. Pass slices to `fft`, `ifft` and `rfft` for dynamic results. `plan.irfft(bins)` still returns a dynamic array.

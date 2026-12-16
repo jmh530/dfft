@@ -39,6 +39,16 @@ void main() @safe @nogc
     assert(!invalid.length && !invalid.asSlice.length);
 
     auto complexPlan = prepareFft!rcslice(FftComplexPlan!double.requirements(4));
+    auto arrayPlan = prepareFft!RCArray(complexPlan.spec);
+    assert(complexPlan.hasUnordered && arrayPlan.hasUnordered);
+    Sample[4] ordered = [Sample(1, 0), Sample(0, 1), Sample(2, 0), Sample(0, 3)];
+    const saved = ordered;
+    assert(complexPlan.fftUnordered(ordered));
+    assert(complexPlan.ifftUnordered(ordered));
+    assert(ordered == saved);
+    assert(arrayPlan.fftUnordered(ordered));
+    assert(arrayPlan.ifftUnordered(ordered));
+    assert(ordered == saved);
     auto spectrum = complexPlan.rcFft(view);
     auto values = complexPlan.rcIfft(spectrum.asSlice);
     static assert(is(typeof(spectrum) == RCArray!Sample));

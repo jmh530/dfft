@@ -715,6 +715,18 @@ struct FftComplexPlan(T)
     /// Returns: The number of complex or real time samples.
     @property size_t length() const @safe pure nothrow @nogc { return n; }
 
+    /// Returns: This plan's pointer-free specification, independent of its tables.
+    @property FftComplexSpec!T spec() const @safe pure nothrow @nogc
+    {
+        return FftComplexSpec!T(n, scratchLength);
+    }
+
+    /// Returns: Minimum complex forward scratch, in complex elements.
+    @property size_t forwardScratchLength() const @safe pure nothrow @nogc
+    {
+        return scratchLength;
+    }
+
     /// Returns: Minimum complex scratch elements for forward or inverse.
     @property size_t scratchLength() const @safe pure nothrow @nogc
     {
@@ -1032,6 +1044,12 @@ struct FftRealPlan(T)
     /// Returns: The number of time samples.
     @property size_t length() const @safe pure nothrow @nogc { return n; }
 
+    /// Returns: This plan's pointer-free specification, independent of its tables.
+    @property FftRealSpec!T spec() const @safe pure nothrow @nogc
+    {
+        return FftRealSpec!T(n, plan.spec);
+    }
+
     /// Returns: Number of nonnegative bins, floor(n/2) + 1.
     @property size_t bins() const @safe pure nothrow @nogc { return n ? n / 2 + 1 : 0; }
 
@@ -1115,6 +1133,15 @@ private struct Prepared(S, Owner, alias Factory = void)
 {
     private alias Scalar = ScalarOf!S;
     private alias Z = Complex!Scalar;
+    static if (is(S == FftComplexSpec!Scalar))
+        private alias Plan = FftComplexPlan!Scalar;
+    else
+        private alias Plan = FftRealPlan!Scalar;
+
+    /// Same length queries as the corresponding GC plan, independent of owner capacity.
+    alias supports = Plan.supports;
+    /// ditto
+    alias requirements = Plan.requirements;
 
     private S description;
     private Owner tables;
@@ -1168,6 +1195,38 @@ private struct Prepared(S, Owner, alias Factory = void)
         {
             return description.realScratchLength;
         }
+
+        /// Returns: Whether this plan supports a permutation-free transform pair.
+        @property bool hasUnordered() const @safe pure nothrow @nogc
+        {
+            return Radix2!Scalar.supports(length);
+        }
+
+        /++ Params:
+                buffer = Exactly length samples overwritten with unscaled bins
+                    in kernel-specific order. Pair with ifftUnordered.
+            Returns: True on success. Unsupported plans and wrong lengths
+                return false without writing.
+        +/
+        bool fftUnordered(scope Z[] buffer) const @safe pure nothrow @nogc
+        {
+            if (!hasUnordered) return false;
+            scope view = Plan(description, borrow(tables));
+            return view.fftUnordered(buffer);
+        }
+
+        /++ Params:
+                buffer = Exactly length bins in fftUnordered order overwritten
+                    with normalized samples in natural order.
+            Returns: True on success. Unsupported plans and wrong lengths
+                return false without writing.
+        +/
+        bool ifftUnordered(scope Z[] buffer) const @safe pure nothrow @nogc
+        {
+            if (!hasUnordered) return false;
+            scope view = Plan(description, borrow(tables));
+            return view.ifftUnordered(buffer);
+        }
     }
 }
 
@@ -1194,8 +1253,9 @@ Params:
         Never use a borrowing adapter.
     S = Inferred native FftRealSpec or FftComplexSpec for float or double.
     spec = Transform requirements, including the requested length.
-Returns: A prepared value containing the specification and initialized
-    storage. Check result.length before use. It is zero for an
+Returns: A prepared value with the corresponding real or complex plan
+    operations and size queries. Its spec property returns a pointer-free
+    copy of the requirements. Check result.length before use. It is zero for an
     invalid spec or a short allocation. Zero table elements can be valid.
 Throws: Propagates owner construction errors.
 +/
