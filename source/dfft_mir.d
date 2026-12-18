@@ -1,6 +1,72 @@
 /++
 Contiguous Mir buffers and reference-counted FFT results.
 
+Import both dfft and dfft_mir. The overloads below accept a contiguous
+one-dimensional Mir slice or RCArray. Destination calls can mix these
+with native arrays. At least one of the input, output or workspace
+buffers must be a Mir buffer to select a Mir overload. All buffers
+use the same underlying precision, float or double.
+
+$(H2 Transform calls)
+$(TABLE
+    $(TR $(TH Storage) $(TH Ordinary call) $(TH Status check))
+    $(TR $(TD GC)
+        $(TD $(DDOC_ANCHOR fft)`fft(input)`)
+        $(TD $(DDOC_ANCHOR tryFft)`tryFft(input)`))
+    $(TR $(TD Allocator)
+        $(TD $(DDOC_ANCHOR makeFft)`makeFft(allocator, input)`)
+        $(TD $(DDOC_ANCHOR tryMakeFft)`tryMakeFft(allocator, input)`))
+    $(TR $(TD Destination)
+        $(TD $(DDOC_ANCHOR fftInto)`fftInto(input, output, work)`)
+        $(TD $(DDOC_ANCHOR tryFftInto)`tryFftInto(input, output, work)`))
+    $(TR $(TD GC)
+        $(TD $(DDOC_ANCHOR ifft)`ifft(input)`)
+        $(TD $(DDOC_ANCHOR tryIfft)`tryIfft(input)`))
+    $(TR $(TD Allocator)
+        $(TD $(DDOC_ANCHOR makeIfft)`makeIfft(allocator, input)`)
+        $(TD $(DDOC_ANCHOR tryMakeIfft)`tryMakeIfft(allocator, input)`))
+    $(TR $(TD Destination)
+        $(TD $(DDOC_ANCHOR ifftInto)`ifftInto(input, output, work)`)
+        $(TD $(DDOC_ANCHOR tryIfftInto)`tryIfftInto(input, output, work)`))
+    $(TR $(TD GC)
+        $(TD $(DDOC_ANCHOR rfft)`rfft(input)`)
+        $(TD $(DDOC_ANCHOR tryRfft)`tryRfft(input)`))
+    $(TR $(TD Allocator)
+        $(TD $(DDOC_ANCHOR makeRfft)`makeRfft(allocator, input)`)
+        $(TD $(DDOC_ANCHOR tryMakeRfft)`tryMakeRfft(allocator, input)`))
+    $(TR $(TD Destination)
+        $(TD $(DDOC_ANCHOR rfftInto)`rfftInto(input, output, work)`)
+        $(TD $(DDOC_ANCHOR tryRfftInto)`tryRfftInto(input, output, work)`))
+    $(TR $(TD GC)
+        $(TD $(DDOC_ANCHOR irfft)`irfft(input, n)`)
+        $(TD $(DDOC_ANCHOR tryIrfft)`tryIrfft(input, n)`))
+    $(TR $(TD Allocator)
+        $(TD $(DDOC_ANCHOR makeIrfft)`makeIrfft(allocator, input, n)`)
+        $(TD $(DDOC_ANCHOR tryMakeIrfft)`tryMakeIrfft(allocator, input, n)`))
+    $(TR $(TD Destination)
+        $(TD $(DDOC_ANCHOR irfftInto)`irfftInto(input, output, work)`)
+        $(TD $(DDOC_ANCHOR tryIrfftInto)`tryIrfftInto(input, output, work)`))
+)
+
+Prefix a call with `plan.` to reuse initialized coefficients.
+For the real inverse, omit the length when using a plan, as in
+`plan.irfft(input)` or `plan.tryMakeIrfft(allocator, input)`.
+Destination calls infer the length from the output for this inverse.
+
+$(H2 Input and output shapes)
+$(TABLE
+    $(TR $(TH Transform) $(TH Input) $(TH Output))
+    $(TR $(TD fft) $(TD N complex samples) $(TD N complex bins))
+    $(TR $(TD ifft) $(TD N complex bins) $(TD N complex samples))
+    $(TR $(TD rfft) $(TD N real samples) $(TD N / 2 + 1 complex bins))
+    $(TR $(TD irfft) $(TD N / 2 + 1 complex bins) $(TD N real samples))
+)
+
+N is positive. Forward transforms produce unscaled bins in natural
+order starting at DC. Inverse transforms divide by N. The real inverse
+ignores imaginary components at DC and the even-length Nyquist bin.
+
+$(H2 Reference-counted results)
 All RC transforms return an RCArray, including calls on a prepared plan.
 Use `bins.asSlice` for a Mir vector that shares ownership. A subview
 such as `bins.asSlice[1 .. $]` retains the allocation. Both operations
@@ -11,6 +77,32 @@ of that array. Returning `bins[]` from a function that owns the last
 reference can leave the caller with a dangling slice, even in @safe code.
 Return `bins` or `bins.asSlice` instead. Pass the owner directly to FFT
 operations. Do not save a native slice of a temporary RC result.
+
+Params:
+    plan = Optional complex plan for N samples. Real transforms also
+        accept a real plan.
+    input = Samples or bins as shown above. Preserved unless used in place.
+    n = Original sample count N for one-off allocating real inverses.
+    allocator = Phobos allocator for the result and temporary storage.
+    output = Mutable destination of the indicated shape. Keep it disjoint
+        from input. The full complex transforms also allow the same buffer
+        as both input and output.
+    work = Disjoint complex workspace. Omit to use the GC or pass null
+        for zero available elements. For one-off calls use fftWorkspaceLength
+        for both complex directions, rfftWorkspaceLength for real forward
+        or irfftWorkspaceLength for real inverse. For a prepared plan use
+        scratchLength, except for a real plan's forward transform
+        (forwardScratchLength) or a complex plan's real transforms
+        (realScratchLength). All counts are in complex elements.
+Returns:
+    GC and allocator calls return native arrays of the indicated shape.
+    Dispose allocator results with the same allocator. Their try variants
+    return an FftResult containing the array or a failure status and null.
+    Destination calls return void. Their try variants return FftStatus.success
+    or a failure code and leave the destination unchanged on validation failure.
+Throws:
+    Ordinary calls throw FftException on validation failure or short
+    allocation. Allocator exceptions propagate through both forms.
 +/
 module dfft_mir;
 
