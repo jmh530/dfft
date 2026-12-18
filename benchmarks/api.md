@@ -20,7 +20,7 @@ Positive percentages mean the first path took longer. Each cell gives Windows / 
 | Prepared GC result / reused destination | +117.2 / +155.2 | +54.3 / +67.6 | +39.2 / +70.5 | +22.9 / +24.8 |
 | Prepared RC result / prepared GC result | +66.8 / +18.6 | +24.6 / −13.5 | −8.5 / −29.5 | −10.6 / −15.6 |
 
-The 1,000-point double-complex one-off call was slower in all six runs. Its paired median increase was 8.0% on Windows and 12.2% on Ubuntu. Both versions allocated 49,152 D GC bytes per call. The old non-power-of-two path duplicates the input and transforms it in place. At a005a58 the library allocated an initialized result and then filled it through the destination API.
+The 1,000-point double-complex one-off call was slower in all six runs. Its paired median increase was 8.0% on Windows and 12.2% on Ubuntu. Both versions allocated 49,152 D GC bytes per call. The old non-power-of-two path duplicates the input and transforms it in place. At a005a58 the library allocated an initialized result and then filled it through the destination API. The [follow-up](complex_copy.md) tests direct duplication.
 
 At length eight, the Windows double-complex destination took 30.13 ns versus 26.10 ns for the old general plan. Shared dispatch and checksum costs matter at this scale. Treat small differences cautiously. Machine speed varied across runs and GC collections can affect allocating paths. RC timing includes release of the result and does not predict performance when many outputs stay live.
 
