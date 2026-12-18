@@ -193,6 +193,7 @@ auto tryRcRfft(A)(scope auto ref A input) @safe nothrow @nogc
 }
 
 ///
+version (dfft_mir_test)
 @safe nothrow @nogc unittest
 {
     double[4] x = [1, 2, 3, 4];

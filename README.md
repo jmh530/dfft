@@ -401,7 +401,7 @@ int main() @safe nothrow @nogc
 }
 ```
 
-See the optional tests for [Mir buffers and custom allocators](tests/mir_buffers.d) and [reference-counted tables and results](tests/mir_results.d).
+See the optional tests for [Mir buffers and custom allocators](tests/mir_buffers.d) and [reference-counted tables and results](tests/mir_results.d). To include the Mir Ddoc example in a unittest build with Mir available, enable version `dfft_mir_test` (`-version=dfft_mir_test` on DMD or `--d-version=dfft_mir_test` on LDC).
 
 ## Reuse storage at arbitrary lengths
 
@@ -578,7 +578,13 @@ From the repository root, pass one or more compiler names or quoted executable p
 dmd -run tests/run.d dmd ldc2
 ```
 
-For each compiler the runner executes the unit tests with default settings and with `-preview=dip1000`. It keeps DIP1000 enabled for the [release-mode buffer checks](tests/checked.d), the optimized [direct DFT comparison](tests/sweep.d) and every D program in `examples/`. The first failed build or check stops the run with a nonzero exit status.
+Run the optional Mir suite separately with the two source directories followed by one or more compilers. This checks contiguous buffers, reference-counted results and the Mir Ddoc example with DIP1000. It repeats the buffer tests with DIP1008 to exercise throwing calls in `@nogc` code.
+
+```sh
+dmd -run tests/run.d --mir ../mir-algorithm/source ../mir-core/source dmd ldc2
+```
+
+The native suite runs the unit tests with default settings and with `-preview=dip1000`. It keeps DIP1000 enabled for [allocation and ownership tests](tests/allocation.d), [release-mode buffer checks](tests/checked.d), [fixed-result stack checks](tests/fixed_stack.d), the optimized [direct DFT comparison](tests/sweep.d) and every D program in `examples/`. Both suites stop at the first failure with a nonzero exit status.
 
 The comparison checks every real and complex forward bin and the normalized round trip for lengths 1 through 513 in both precisions. It reports the largest forward error divided by length and the largest absolute round-trip error. Both must stay below 100 times the scalar type's epsilon for these signals.
 

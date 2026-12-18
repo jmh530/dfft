@@ -184,6 +184,8 @@ private void checkNogcThrows(ref const FftRealPlan!double plan) @safe @nogc noth
     auto mir = RCArray!Sample(5);
     try
     {
+        auto owned = prepareFft!RCArray(spec);
+        assert(owned.spec == spec);
         rfftInto(input, output, tables);
         plan.rfftInto(input, output, null);
         if (!spec.initialize(tables)) assert(0);
