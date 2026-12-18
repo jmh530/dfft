@@ -2,7 +2,7 @@
 
 One-dimensional Fourier transforms for D. The core uses Phobos only. The library accepts **any positive transform length** that fits the required storage and preserves `float` or `double` precision.
 
-This checkout contains the unreleased two-plan API. See [Migrating from v0.2.0](CHANGELOG.md#migrating-from-v020). Use `FftComplexPlan!T` for full complex transforms and `FftRealPlan!T` for real signals. Both choose the algorithm from the length. Their pointer-free specifications are `FftComplexSpec!T` and `FftRealSpec!T`. [External backends](#external-backends) and unordered operations are experimental.
+This checkout contains the unreleased two-plan API. See [Migrating from v0.2.0](CHANGELOG.md#migrating-from-v020). Use `FftComplexPlan!T` for full complex transforms and `FftRealPlan!T` for real signals. Both choose the algorithm from the length. Their pointer-free specifications are `FftComplexSpec!T` and `FftRealSpec!T`. Both plans support [external backends](#external-backends). Unordered operations remain experimental.
 
 ## Try it
 
@@ -570,6 +570,8 @@ If `plan.hasUnordered` is true, use `plan.fftUnordered(buffer)` and `plan.ifftUn
 
 ## External backends
 
+The supported interface covers compile-time kernel selection, the required complex kernel methods below and prepared transforms in natural order, including the real adapter. The optional unordered pair and the KissFFT and PocketFFT examples in the repository's benchmark directory remain experimental. Those examples and their third-party dependencies are separate from the native package.
+
 Select a complex kernel with the second template argument of either plan. The [runnable example](examples/backend.d) implements a small direct DFT and compares it with the native FFT. With its `Direct` kernel, `FftComplexPlan!(double, Direct)(8)` and `FftRealPlan!(double, Direct)(8)` support the same prepared calls as native plans. Multiple kernel types can coexist. One-off transforms and plans without a backend argument always use the native algorithms.
 
 Use `Plan.supports(n)` before construction or check `Plan.tryCreate(n).status`. Check `Plan.inPlace` on complex plans before reusing the same input and output. An out-of-place kernel rejects identical buffers with `FftStatus.overlap`. Partial overlap is always invalid. The checks run in release builds.
@@ -590,9 +592,13 @@ Provide a type with the following members for `Z = Complex!T`.
 - `void execute(bool inverse)(scope const(Z)[] input, scope Z[] output) const`. Compute unscaled sums in natural order with a negative exponent for forward and a positive exponent for inverse. Preserve disjoint input. The adapter applies inverse scaling once.
 - Optionally, `void unordered(bool inverse)(scope Z[] buffer) const` for a matched pair of unscaled transforms in a private bin order.
 
+The kernel borrows both length-N slices only for the duration of the call. Returning normally means the transform succeeded. Check foreign status codes inside the kernel and throw on failure. dfft rejects non-void execution methods at compile time. A `try` call reports dfft validation failures before execution. Backend exceptions propagate and a failing kernel may already have written to its destination.
+
+Select planning policies through the kernel type, for example by instantiating a wrapper with a compile-time thread count. The constructor receives only the length. Internal workspace belongs to the kernel, which may allocate during execution. Caller scratch for the real adapter holds complex samples and bins. Only share a plan across threads if the kernel supports concurrent execution.
+
 Plan construction and `tryCreate` initialize the kernel directly. A kernel owning a unique handle can disable copying and assignment. On success, `result.orThrow()` transfers a move-only plan and resets the status. It copies a copyable plan, so a kernel with an `@system` copy operation makes that call `@system` too. Use `result.value` directly after checking the status to avoid a copy.
 
-The kernel must release its resources across supported copies and moves and clean up partial allocations if setup throws. Execution attributes such as `@safe`, `pure`, `nothrow` and `@nogc` depend on the kernel. The `try` calls report dfft validation errors. Backend exceptions propagate, and a backend may allocate internally. Link any external libraries in the consuming application. The lower-level `dfft_backend.BackendPlan` adapter remains independently usable with its `forward` and `inverse` interface.
+The kernel must release its resources across supported copies and moves and clean up partial allocations if setup throws. Execution attributes such as `@safe`, `pure`, `nothrow` and `@nogc` depend on the kernel. Link any external libraries in the consuming application. The lower-level `dfft_backend.BackendPlan` adapter remains independently usable with its `forward` and `inverse` interface. Its buffer preconditions use D contracts. Use the two-plan API for validation in release builds.
 
 ## Signal and statistics examples
 

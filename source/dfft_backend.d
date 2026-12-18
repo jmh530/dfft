@@ -1,4 +1,4 @@
-/// Experimental adapter for external complex FFT kernels.
+/// Adapter for external complex FFT kernels.
 module dfft_backend;
 
 import std.complex : Complex;

@@ -28,6 +28,12 @@ Keep the initialized table prefix unchanged. A layout cannot detect a table init
 
 ComplexLayout transforms a full spectrum in place. Its bins count equals length. Its realScratchLength reports the alternative GeneralPlan real-method workspace. RealLayout uses a half spectrum with bins = floor(n/2)+1. Use it for allocation-free real execution. The owning plans retain additional operations, including disjoint complex destinations and the experimental unordered pair. External backends need no storage protocol. [Storage and timing study](../benchmarks/storage.md).
 
+## External kernels for v0.3.0
+
+The [kernel checks](../benchmarks/README.md#external-kernel-checks) exercise two different ownership and execution models. KissFFT keeps two direction-specific configurations and needs a disjoint destination. The PocketFFT wrapper holds only the length and can overwrite the input. The same prepared API serves both. A normal return must mean success, so adapters must translate foreign errors before returning. The supported contract covers natural-order transforms. Both wrappers and unordered execution remain experimental.
+
+Plan construction takes a length. A concrete wrapper type can encode options known at compile time. Neither tested library needs an application-supplied planner object. Neither tested entry point accepts arbitrary caller scratch for its internal allocations. The current real adapter uses caller scratch for packing and reconstruction. If another library exposes reusable execution storage or specialized real transforms, those capabilities can be added separately while retaining the complex fallback.
+
 ## Backend experiment
 
 The experiment below describes the v0.2.0 interface. For the current API see [external backends](../README.md#external-backends). Both plan types now accept a complex kernel. Real transforms use a full complex workspace, leaving specialized external real layouts for future work.
