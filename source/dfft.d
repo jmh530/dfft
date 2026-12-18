@@ -1722,8 +1722,18 @@ private FftResult!(O[]) dynamicResult(alias execute, O, P, I)(
 {
     if (!plan.length) return typeof(return)(FftStatus.invalidPlan);
     if (input.length != expected) return typeof(return)(FftStatus.lengthMismatch);
-    auto output = new O[count];
-    const status = execute(plan, input, output);
+    static if (is(I == O))
+    {
+        // Complex transforms can run in place on a single copy of the input.
+        assert(expected == count);
+        auto output = input.dup;
+        const status = execute(plan, output, output);
+    }
+    else
+    {
+        auto output = new O[count];
+        const status = execute(plan, input, output);
+    }
     return typeof(return)(status, status == FftStatus.success ? output : null);
 }
 

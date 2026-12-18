@@ -89,6 +89,7 @@ void main() @safe
     enforce(eight.ifftUnordered(overlapping));
     foreach (v; overlapping) enforce(v == Sample(1, 0));
     checkResults();
+    checkComplexCopies();
     checkPreparation();
     checkSpecifications();
     checkThrowing();
@@ -122,6 +123,24 @@ private void checkPreparation() @safe
             enforce(prepareFft(spec).spec == Plan(n).spec);
         }
     }}
+}
+
+// Dynamic complex transforms may overwrite their result, never the caller's input.
+private void checkComplexCopies() @safe
+{
+    foreach (n; [1, 8, 15, 17])
+    {
+        auto plan = FftComplexPlan!double(n);
+        auto input = new Sample[n];
+        foreach (i, ref z; input) z = Sample(i + 1, 0.5 - i);
+        const saved = input.dup;
+        auto bins = plan.tryFft(input).orThrow();
+        enforce(input == saved && bins.ptr !is input.ptr);
+        const spectrum = bins.dup;
+        auto back = tryIfft(bins).orThrow();
+        enforce(bins == spectrum && back.ptr !is bins.ptr);
+        foreach (i, z; back) enforce(abs(z - saved[i]) < 1e-12);
+    }
 }
 
 private void checkResults() @safe
