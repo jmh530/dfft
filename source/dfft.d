@@ -2,10 +2,9 @@
 module dfft;
 
 import std.complex : Complex, conj;
-import std.exception : enforce;
 import core.attribute : mustuse;
 
-/// Result of a checked destination transform. Compare explicitly with
+/// Result of a checked FFT operation. Compare explicitly with
 /// `FftStatus.success`. A status cannot be used as a boolean.
 struct FftStatus
 {
@@ -22,9 +21,9 @@ struct FftStatus
         this.code = code;
     }
 
-    /// Default value before a call.
+    /// Default status, also set after orThrow transfers a move-only plan.
     enum uninitialized = FftStatus(Code.uninitialized);
-    /// The destination contains the requested transform.
+    /// The operation completed successfully.
     enum success = FftStatus(Code.success);
     /// An invalid plan or specification was supplied.
     enum invalidPlan = FftStatus(Code.invalidPlan);
@@ -42,28 +41,38 @@ struct FftStatus
     enum insufficientStorage = FftStatus(Code.insufficientStorage);
 }
 
-/++ Result of a try transform. Check `status` before using `value`.
+/++ Result of a try operation. Check `status` before using `value`.
 Params:
-    R = Result type of the corresponding ordinary transform.
+    R = Result type of the corresponding ordinary operation.
 +/
 @mustuse struct FftResult(R)
 {
-    /// FftStatus.success if the transform completed, otherwise the failure code.
+    /// FftStatus.success if the operation completed, otherwise the failure code.
     FftStatus status;
-    /// Transform output on success. On failure this is R.init, including null for native slices.
+    /// Output on success. On failure this is R.init, including null for native slices.
     R value;
 
-    /++ Returns: The transform output of type R, retaining the original ownership policy.
-        Throws: FftException with this result's status if the transform failed.
+    /++ Returns: The output of type R, retaining the original ownership policy.
+            For a move-only plan this transfers ownership and resets the status
+            to FftStatus.uninitialized.
+        Throws: FftException with this result's status if the operation failed.
     +/
     R orThrow() @safe
     {
+        import std.traits : isCopyable;
         checkStatus(status);
-        return value;
+        static if (isCopyable!R)
+            return value;
+        else
+        {
+            import core.lifetime : move;
+            status = FftStatus.uninitialized;
+            return move(value);
+        }
     }
 }
 
-/// Thrown by transforms on validation failure.
+/// Thrown by FFT operations on validation failure.
 final class FftException : Exception
 {
     /// The same failure code returned by the corresponding try operation.
@@ -819,13 +828,36 @@ struct FftComplexPlan(T)
     /++ Params:
             length = Positive number of samples, including one.
         Returns: A fixed-length native plan with GC-owned tables.
-        Throws: Exception for zero or an unrepresentable length.
+        Throws: FftException with FftStatus.unsupportedLength for zero or an
+            unrepresentable length.
     +/
     this(size_t length) @safe
     {
         const layout = requirements(length);
-        enforce(layout.length, "Unsupported complex FFT length");
+        if (!layout.length) checkStatus(FftStatus.unsupportedLength);
         this(layout);
+    }
+
+    /++ Params:
+            length = Positive number of complex samples, including one.
+        Returns: An FftResult containing a complex plan with GC-owned tables.
+            Zero or unrepresentable lengths give FftStatus.unsupportedLength
+            and a default plan without allocating tables.
+    +/
+    static FftResult!(FftComplexPlan!T) tryCreate(size_t length) @safe pure nothrow
+    {
+        const layout = requirements(length);
+        if (!layout.length)
+            return typeof(return)(FftStatus.unsupportedLength, FftComplexPlan!T.init);
+        return typeof(return)(FftStatus.success, FftComplexPlan!T(layout));
+    }
+
+    ///
+    @safe pure nothrow unittest
+    {
+        auto result = FftComplexPlan!double.tryCreate(7);
+        assert(result.status == FftStatus.success && result.value.length == 7);
+        assert(FftComplexPlan!double.tryCreate(0).status == FftStatus.unsupportedLength);
     }
 
     private this(FftComplexSpec!T layout) @safe pure nothrow
@@ -1239,13 +1271,36 @@ struct FftRealPlan(T)
     /++ Params:
             length = Positive number of real samples, including one.
         Returns: A reusable plan with GC-owned tables for exactly length samples.
-        Throws: Exception for zero or an unrepresentable length.
+        Throws: FftException with FftStatus.unsupportedLength for zero or an
+            unrepresentable length.
     +/
     this(size_t length) @safe
     {
         const layout = requirements(length);
-        enforce(layout.length, "Unsupported real FFT length");
+        if (!layout.length) checkStatus(FftStatus.unsupportedLength);
         this(layout);
+    }
+
+    /++ Params:
+            length = Positive number of real samples, including one.
+        Returns: An FftResult containing a real plan with GC-owned tables.
+            Zero or unrepresentable lengths give FftStatus.unsupportedLength
+            and a default plan without allocating tables.
+    +/
+    static FftResult!(FftRealPlan!T) tryCreate(size_t length) @safe pure nothrow
+    {
+        const layout = requirements(length);
+        if (!layout.length)
+            return typeof(return)(FftStatus.unsupportedLength, FftRealPlan!T.init);
+        return typeof(return)(FftStatus.success, FftRealPlan!T(layout));
+    }
+
+    ///
+    @safe pure nothrow unittest
+    {
+        auto result = FftRealPlan!double.tryCreate(7);
+        assert(result.status == FftStatus.success && result.value.length == 7);
+        assert(FftRealPlan!double.tryCreate(0).status == FftStatus.unsupportedLength);
     }
 
     private this(FftRealSpec!T layout) @safe pure nothrow
@@ -1369,27 +1424,32 @@ private struct Prepared(S, Owner, alias Factory = void)
     private S description;
     private Owner tables;
 
-    private this(S spec)
+    private FftStatus initialize(S spec)
     {
-        if (!spec.length) return;
+        import core.lifetime : move;
         static if (__traits(isTemplate, Factory))
-            tables = Factory!Z(spec.tableLength);
+            auto storage = Factory!Z(spec.tableLength);
         else
-            tables = Owner(spec.tableLength);
-        scope Z[] data = borrow(tables);
-        if (!spec.initialize(data)) return;
+            auto storage = Owner(spec.tableLength);
+        // End the borrow before moving the owner. Never cache a slice of
+        // storage here: the plan borrows its own tables on each execution.
+        {
+            scope data = borrow(storage);
+            if ((spec.tableLength && data.ptr is null) || !spec.initialize(data))
+                return FftStatus.insufficientTables;
+        }
+        move(storage, tables);
         description = spec;
+        return FftStatus.success;
     }
 
-    /++ Returns: A pointer-free copy of the layout. A zero length signals
-        invalid input or insufficient storage. Check before execution.
-    +/
+    /// Returns: A pointer-free copy of the layout.
     @property S spec() const @safe pure nothrow @nogc
     {
         return description;
     }
 
-    /// Returns: Original sample count, or zero on failure.
+    /// Returns: Original sample count, or zero for a default plan.
     @property size_t length() const @safe pure nothrow @nogc { return description.length; }
 
     /// Returns: Number of bins in the result.
@@ -1463,6 +1523,39 @@ private auto borrow(B)(return scope ref B b)
     }
 }
 
+private template PreparedType(alias Owner, Layout)
+{
+    import std.traits : isDynamicArray;
+    alias Z = Complex!(ScalarOf!Layout);
+    static if (is(Owner == void))
+    {
+        static if (is(Layout == FftRealSpec!(ScalarOf!Layout)))
+            alias PreparedType = FftRealPlan!(ScalarOf!Layout);
+        else alias PreparedType = FftComplexPlan!(ScalarOf!Layout);
+    }
+    else static if (__traits(isTemplate, Owner) && !is(Owner!Z))
+    {
+        alias Storage = typeof(Owner!Z(size_t.init));
+        static assert(!isDynamicArray!Storage, "Expected an owning container");
+        alias PreparedType = Prepared!(Layout, Storage, Owner);
+    }
+    else static if (__traits(isTemplate, Owner))
+        alias PreparedType = Prepared!(Layout, Owner!Z);
+    else
+        alias PreparedType = Prepared!(Layout, Owner);
+}
+
+private FftStatus prepareInto(P, S)(ref P plan, S spec)
+{
+    if (!spec.length) return FftStatus.invalidPlan;
+    static if (is(P == FftRealPlan!T, T) || is(P == FftComplexPlan!T, T))
+    {
+        plan = P(spec);
+        return FftStatus.success;
+    }
+    else return plan.initialize(spec);
+}
+
 /++ Build a reusable plan with a chosen table owner.
 
 Params:
@@ -1475,38 +1568,45 @@ Params:
         Never use a borrowing adapter.
     S = Inferred native FftRealSpec or FftComplexSpec for float or double.
     spec = Transform requirements, including the requested length.
-Returns: A prepared value with the corresponding real or complex plan
-    operations and size queries. Its spec property returns a pointer-free
-    copy of the requirements. Check result.length before use. It is zero for an
-    invalid spec or a short allocation. Zero table elements can be valid.
-Throws: Propagates owner construction errors.
+Returns: A real or complex plan matching spec. The default owner produces
+    an FftRealPlan or FftComplexPlan. Custom owners retain the same operations
+    and size queries. tryPrepareFft returns an FftResult with that plan on
+    success, or a default plan and FftStatus.invalidPlan for a zero-length
+    specification or FftStatus.insufficientTables for short storage.
+    A valid specification may need zero table elements.
+Throws: prepareFft throws FftException for an invalid specification or short
+    storage. Both variants propagate exceptions from the owner.
 +/
 auto prepareFft(alias Owner = void, S)(S spec)
     if (is(Owner) || __traits(isTemplate, Owner))
 {
-    import std.traits : Unqual, isDynamicArray;
-    alias Layout = Unqual!S;
-    alias Z = Complex!(ScalarOf!Layout);
-    static if (is(Owner == void))
-    {
-        static if (is(Layout == FftRealSpec!(ScalarOf!Layout)))
-            alias Plan = FftRealPlan!(ScalarOf!Layout);
-        else alias Plan = FftComplexPlan!(ScalarOf!Layout);
-        return spec.length ? Plan(spec.length) : Plan.init;
-    }
-    else static if (__traits(isTemplate, Owner) && !is(Owner!Z))
-    {
-        alias Storage = typeof(Owner!Z(spec.tableLength));
-        static assert(!isDynamicArray!Storage, "Expected an owning container");
-        return Prepared!(Layout, Storage, Owner)(spec);
-    }
-    else static if (__traits(isTemplate, Owner))
-    {
-        alias Storage = Owner!Z;
-        return Prepared!(Layout, Storage)(spec);
-    }
-    else
-        return Prepared!(Layout, Owner)(spec);
+    import std.traits : Unqual;
+    alias Plan = PreparedType!(Owner, Unqual!S);
+    auto plan = Plan.init;
+    checkStatus(prepareInto(plan, spec));
+    return plan;
+}
+
+/// ditto
+auto tryPrepareFft(alias Owner = void, S)(S spec)
+    if (is(Owner) || __traits(isTemplate, Owner))
+{
+    import std.traits : Unqual;
+    alias Result = FftResult!(PreparedType!(Owner, Unqual!S));
+    auto result = Result.init;
+    result.status = prepareInto(result.value, spec);
+    return result;
+}
+
+///
+@safe pure nothrow unittest
+{
+    auto spec = FftRealPlan!double.requirements(8);
+    auto result = tryPrepareFft(spec);
+    assert(result.status == FftStatus.success);
+    double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
+    auto bins = result.value.tryRfft(x);
+    assert(bins.status == FftStatus.success && bins.value[0] == Sample(36, 0));
 }
 
 private size_t totalWorkspace(T)(size_t tables, size_t scratch) @safe pure nothrow @nogc

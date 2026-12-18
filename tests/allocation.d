@@ -255,7 +255,7 @@ private void checkCleanup()
     allocator.dispose(restored);
     allocator.dispose(full);
     assert(allocator.requests == allocator.releases);
-    assert(!prepareFft(FftRealSpec!float.init).length);
+    assert(tryPrepareFft(FftRealSpec!float.init).status == FftStatus.invalidPlan);
 
     InSituRegion!16 tiny;
     try
@@ -390,11 +390,11 @@ private void checkInlineResults() @safe
     foreach (i, v; back) assert(abs(v - x[i]) < 1e-12);
 }
 
-private void checkOwners() @system @nogc
+private void checkOwners() @system nothrow @nogc
 {
     enum spec = FftRealPlan!double.requirements(22);
     alias Inline = InlineTables!(Sample, spec.tableLength());
-    auto original = prepareFft!Inline(spec);
+    auto original = success(tryPrepareFft!Inline(spec), spec.length);
     auto plan = original;
     destroy(original);
     double[22] x;
@@ -404,17 +404,22 @@ private void checkOwners() @system @nogc
     auto back = success(plan.tryMakeIrfft(Mallocator.instance, bins), x.length);
     scope(exit) Mallocator.instance.dispose(back);
     foreach (v; back) assert(abs(v - 1) < 1e-12);
-    auto shortPlan = prepareFft!(InlineTables!(Sample, 1))(spec);
-    assert(!shortPlan.length);
-    auto invalid = prepareFft!(InlineTables!(Sample, 1))(FftComplexPlan!double.requirements(8));
+    auto shortPlan = tryPrepareFft!(InlineTables!(Sample, 1))(spec);
+    assert(shortPlan.status == FftStatus.insufficientTables && !shortPlan.value.length);
+    auto failure = tryPrepareFft!(InlineTables!(Sample, 1))(FftComplexPlan!double.requirements(8));
+    assert(failure.status == FftStatus.insufficientTables);
+    auto invalid = failure.value;
+    auto single = tryPrepareFft!(InlineTables!(Sample, 0))(FftComplexPlan!double.requirements(1));
+    assert(single.status == FftStatus.success && single.value.length == 1);
     Sample[8] untouched;
     untouched[] = Sample(2, 1);
     assert(!invalid.hasUnordered && !invalid.fftUnordered(untouched));
     assert(!invalid.ifftUnordered(untouched));
     foreach (v; untouched) assert(v == Sample(2, 1));
     {
-        auto heap = prepareFft!HeapTables(FftComplexPlan!double.requirements(8));
-        auto moved = move(heap);
+        auto heap = tryPrepareFft!HeapTables(FftComplexPlan!double.requirements(8));
+        assert(heap.status == FftStatus.success && heap.value.length == 8);
+        auto moved = move(heap.value);
         Sample[8] data;
         data[] = Sample(1, 0);
         assert(moved.fftUnordered(data));
@@ -433,10 +438,79 @@ private void checkOwners() @system @nogc
     assert(HeapTables!Sample.allocated == 1 && HeapTables!Sample.freed == 1);
 }
 
+private HeapTables!Z shortTables(Z)(size_t count) @system nothrow @nogc
+{
+    assert(count > 1);
+    return HeapTables!Z(count - 1);
+}
+
+private InlineTables!(Z, 1) throwingTables(Z)(size_t count)
+{
+    throw new Exception("table owner");
+}
+
+private void checkPreparation() @system
+{
+    import std.meta : AliasSeq;
+    alias Owner = HeapTables!Sample;
+    enum spec = FftComplexPlan!double.requirements(8);
+    auto allocated = Owner.allocated;
+    auto freed = Owner.freed;
+    auto shortResult = tryPrepareFft!shortTables(spec);
+    assert(shortResult.status == FftStatus.insufficientTables);
+    assert(shortResult.value.length == 0);
+    try
+    {
+        shortResult.orThrow();
+        assert(0);
+    }
+    catch (FftException e) { assert(e.status == FftStatus.insufficientTables); }
+    assert(shortResult.status == FftStatus.insufficientTables);
+    assert(Owner.allocated == allocated + 1 && Owner.freed == freed + 1);
+    try
+    {
+        prepareFft!shortTables(spec);
+        assert(0);
+    }
+    catch (FftException e) { assert(e.status == FftStatus.insufficientTables); }
+    assert(Owner.allocated == allocated + 2 && Owner.freed == freed + 2);
+    {
+        auto result = tryPrepareFft!HeapTables(spec);
+        auto plan = result.orThrow();
+        assert(plan.length == 8);
+        assert(result.status == FftStatus.uninitialized && !result.value.length);
+        try
+        {
+            result.orThrow();
+            assert(0);
+        }
+        catch (FftException e) { assert(e.status == FftStatus.uninitialized); }
+        Sample[8] data;
+        data[] = Sample(1, 0);
+        assert(plan.fftUnordered(data) && data[0] == Sample(8, 0));
+        assert(Owner.allocated == allocated + 3 && Owner.freed == freed + 2);
+        auto ordinary = prepareFft!HeapTables(spec);
+        assert(ordinary.spec == plan.spec);
+    }
+    assert(Owner.allocated == allocated + 4 && Owner.freed == freed + 4);
+    // Reject invalid specifications before asking the factory for storage.
+    assert(tryPrepareFft!throwingTables(FftRealSpec!double.init).status == FftStatus.invalidPlan);
+    static foreach (operation; AliasSeq!(prepareFft, tryPrepareFft))
+    {
+        try
+        {
+            cast(void) operation!throwingTables(spec);
+            assert(0);
+        }
+        catch (Exception e) { assert(e.msg == "table owner"); }
+    }
+}
+
 void main()
 {
     static foreach (n; [1, 7, 8, 11, 22]) checkPlanInterface!n();
     checkOwners();
+    checkPreparation();
     checkInlineResults();
     checkCleanup();
     checkFailures();

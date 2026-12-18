@@ -93,7 +93,7 @@ private void check(T, size_t n)() @safe
 private void buffers() @safe @nogc
 {
     enum n = 7;
-    auto plan = prepareFft!RCArray(FftComplexPlan!double.requirements(n));
+    auto plan = success(tryPrepareFft!RCArray(FftComplexPlan!double.requirements(n)), n);
     auto x = rcslice!double(n);
     x.lightScope.field[] = 1;
     auto half = RCArray!Sample(4);
@@ -132,7 +132,7 @@ private void allocator() @system nothrow @nogc
     import std.experimental.allocator.mallocator : Mallocator;
     import std.experimental.allocator.building_blocks.region : InSituRegion;
     alias a = Mallocator.instance;
-    auto plan = prepareFft!RCArray(FftComplexPlan!double.requirements(8));
+    auto plan = success(tryPrepareFft!RCArray(FftComplexPlan!double.requirements(8)), 8);
     auto x = rcslice!double(8);
     x.lightScope.field[] = 1;
     auto bins = success(tryMakeRfft(a, x), x.length / 2 + 1);

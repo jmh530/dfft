@@ -89,8 +89,39 @@ void main() @safe
     enforce(eight.ifftUnordered(overlapping));
     foreach (v; overlapping) enforce(v == Sample(1, 0));
     checkResults();
+    checkPreparation();
     checkSpecifications();
     checkThrowing();
+}
+
+private void checkPreparation() @safe
+{
+    import std.meta : AliasSeq;
+    static foreach (Plan; AliasSeq!(FftRealPlan!double, FftComplexPlan!float))
+    {{
+        foreach (n; [size_t(0), size_t.max])
+        {
+            auto failed = Plan.tryCreate(n);
+            enforce(failed.status == FftStatus.unsupportedLength && !failed.value.length);
+            enforce(failureOf(Plan(n)) == failed.status);
+            auto invalid = Plan.requirements(n);
+            auto result = tryPrepareFft(invalid);
+            enforce(result.status == FftStatus.invalidPlan && !result.value.length);
+            enforce(failureOf(prepareFft(invalid)) == result.status);
+        }
+        foreach (n; [1, 7, 8])
+        {
+            const spec = Plan.requirements(n);
+            auto created = Plan.tryCreate(n);
+            auto prepared = tryPrepareFft(spec);
+            static assert(is(typeof(prepared.value) == Plan));
+            enforce(created.status == FftStatus.success && created.value.spec == spec);
+            enforce(prepared.status == FftStatus.success && prepared.value.spec == spec);
+            enforce(prepared.orThrow().spec == spec);
+            enforce(prepared.status == FftStatus.success && prepared.orThrow().spec == spec);
+            enforce(prepareFft(spec).spec == Plan(n).spec);
+        }
+    }}
 }
 
 private void checkResults() @safe

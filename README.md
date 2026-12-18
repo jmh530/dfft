@@ -44,7 +44,34 @@ Fixed results use local storage for up to 32 KiB of temporary workspace and the 
 
 The [fixed array and Mallocator example](examples/results.d) shows both round trips. `makeFft`, `makeIfft`, `makeRfft` and `makeIrfft` request the result first, then one temporary buffer if needed. With a plan only scratch is temporary. Each call releases temporary storage before returning. Dispose the result with the same allocator. Invalid dimensions or short allocations throw `FftException`.
 
-For a custom table owner, pass a storage type or factory to `prepareFft!Owner(FftRealPlan!double.requirements(n))`. Check the returned plan's `length` for zero before use. The factory receives a complex element count. The plan borrows a fresh slice on each call so inline storage can move safely. See the [inline and move-only C heap owners](tests/allocation.d). For existing buffers, use the specification directly as shown below.
+### Create or prepare a plan
+
+Start with a sample count for GC-owned tables. Use `FftRealPlan!double(n)` or `FftComplexPlan!double(n)` to throw on invalid input. Use the same type's `tryCreate(n)` to check the status in `nothrow` code.
+
+```d
+import dfft;
+import std.math : abs;
+
+int main() @safe nothrow
+{
+    double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
+    auto created = FftRealPlan!double.tryCreate(x.length);
+    if (created.status != FftStatus.success) return 1;
+    auto bins = created.value.tryRfft(x);
+    if (bins.status != FftStatus.success) return 1;
+    auto back = created.value.tryIrfft!8(bins.value);
+    if (back.status != FftStatus.success) return 1;
+    foreach (i, v; back.value)
+        if (!(abs(v - x[i]) < 1e-12)) return 1;
+    return 0;
+}
+```
+
+Start with a specification when you already queried the storage requirements or want to choose a table owner. `prepareFft(spec)` and `tryPrepareFft(spec)` use GC-owned tables by default. Pass a storage type or factory as in `tryPrepareFft!RCArray(spec)` to change the owner. The factory receives a complex element count. Both calls propagate exceptions from the owner. The `try` variant can be `nothrow @nogc` when the owner permits it.
+
+An unsupported sample count gives `unsupportedLength` from `tryCreate`. A zero-length specification gives `invalidPlan` from `tryPrepareFft` before the factory runs. An owner with too few elements gives `insufficientTables`. A plan for one sample is valid even when it needs no tables.
+
+The plan borrows a fresh slice on each call so inline storage can move safely. For a move-only owner, use `result.value` directly after checking the status. Calling `result.orThrow()` on a successful move-only result transfers the plan and resets the status to `uninitialized`. See the [inline and C heap owners](tests/allocation.d). For buffers you already own, use the specification directly as shown below.
 
 ### Check a returned array
 
@@ -171,13 +198,13 @@ With explicit workspace the `try` calls are `nothrow @nogc`. With `-preview=dip1
 | --- | --- |
 | `success` | The transform completed successfully. |
 | `invalidPlan` | The plan or specification has zero length. |
-| `unsupportedLength` | A one-off transform has zero length or its storage size cannot be represented. |
+| `unsupportedLength` | A requested transform or plan length is zero or its storage size cannot be represented. |
 | `lengthMismatch` | The input or output length does not match the required shape. |
 | `insufficientTables` | The coefficient buffer is too short. |
 | `insufficientStorage` | The allocator supplied too little storage for the result. |
 | `insufficientWorkspace` | The workspace or scratch buffer is too short. |
 | `overlap` | Buffers overlap where separate storage is required. |
-| `uninitialized` | Default value of a status variable before assignment. |
+| `uninitialized` | Default status, also set after `orThrow()` transfers a move-only plan. |
 
 ### Check for errors
 
@@ -186,8 +213,8 @@ With explicit workspace the `try` calls are `nothrow @nogc`. With `-preview=dip1
 | `FftRealPlan!T.supports(n)`, `FftComplexPlan!T.supports(n)` | `false` for zero or an unrepresentable length |
 | `requirements(n)` | `spec.length == 0` for an unsupported length |
 | `fftWorkspaceLength`, `rfftWorkspaceLength`, `irfftWorkspaceLength` | `size_t.max` for invalid lengths or an overflowing combined workspace |
-| `FftRealPlan!T(n)`, `FftComplexPlan!T(n)` | Throw `Exception` for an unsupported length |
-| `prepareFft(spec)`, `prepareFft!Owner(spec)` | `plan.length == 0` for an invalid specification or insufficient table storage |
+| `FftRealPlan!T(n)`, `FftComplexPlan!T(n)` | Throw `FftException` for unsupported lengths. `Plan.tryCreate(n)` returns `unsupportedLength` in the result status. |
+| `prepareFft(spec)`, `prepareFft!Owner(spec)` | Throw `FftException` for invalid specifications or short storage. `tryPrepareFft` reports `invalidPlan` or `insufficientTables`. |
 | `fft`, `ifft`, `rfft`, `irfft` | Throw `FftException` for an invalid plan, runtime length mismatch or unsupported length |
 | `tryFft`, `tryIfft`, `tryRfft`, `tryIrfft` | Check `result.status == FftStatus.success` before using `result.value` |
 | `rcFft`, `rcIfft`, `rcRfft`, `rcIrfft` | Throw `FftException` for invalid plans or lengths. The `tryRc` variants return a failure status and an empty owner. |
@@ -197,7 +224,7 @@ With explicit workspace the `try` calls are `nothrow @nogc`. With `-preview=dip1
 | `spec.initialize(tables)` | `false` for an invalid specification or short table buffer, without writing |
 | `spec.*Into(tables, input, output, scratch)` | Same checks as the corresponding plan, plus table length and overlap checks |
 
-The transform rows apply to both one-off and prepared calls where available. A zero workspace or table count can be valid. Check the plan or specification's **length** to determine whether preparation succeeded. Size queries do not check available memory. Errors thrown by allocators and table owners propagate to the caller.
+The transform rows apply to both one-off and prepared calls where available. After `requirements(n)`, check `spec.length` because a valid transform can need zero workspace or tables. After `tryCreate` or `tryPrepareFft`, check `result.status == FftStatus.success` before using `result.value`. Size queries do not check available memory. Errors thrown by allocators and table owners propagate to the caller.
 
 ### Mir buffers
 
@@ -309,7 +336,7 @@ void main() @safe @nogc
 
 #### Reuse a plan and borrow a native array
 
-Choose the plan's coefficient storage separately with `prepareFft`. Here the plan remembers the real signal length, and `back` owns the data during the loop over `back[]`.
+Choose the plan's coefficient storage separately with `tryPrepareFft`. Here the plan remembers the real signal length, and `back` owns the data during the loop over `back[]`.
 
 ```d
 import dfft;
@@ -317,21 +344,24 @@ import dfft_mir;
 import mir.rc.array : RCArray;
 import std.math : abs;
 
-void main() @safe @nogc
+int main() @safe nothrow @nogc
 {
     double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
     auto spec = FftRealPlan!double.requirements(x.length);
-    auto plan = prepareFft!RCArray(spec);
+    auto prepared = tryPrepareFft!RCArray(spec);
+    if (prepared.status != FftStatus.success) return 1;
+    auto plan = prepared.value;
     assert(plan.length == 8);
     auto binsResult = plan.tryRcRfft(x);
-    if (binsResult.status != FftStatus.success) return;
+    if (binsResult.status != FftStatus.success) return 1;
     auto bins = binsResult.value;
     assert(bins.length == 5);
     auto backResult = plan.tryRcIrfft(bins);
-    if (backResult.status != FftStatus.success) return;
+    if (backResult.status != FftStatus.success) return 1;
     auto back = backResult.value;
     assert(back.length == x.length);
     foreach (i, v; back[]) assert(abs(v - x[i]) < 1e-12);
+    return 0;
 }
 ```
 
@@ -346,21 +376,24 @@ import mir.ndslice.allocation : rcslice;
 import mir.rc.array : RCArray;
 import std.complex : Complex, abs;
 
-void main() @safe @nogc
+int main() @safe nothrow @nogc
 {
     alias Z = Complex!float;
     Z[3] x = [Z(1, 2), Z(0, -1), Z(3, 0)];
-    auto plan = prepareFft!rcslice(FftComplexPlan!float.requirements(x.length));
+    auto prepared = tryPrepareFft!rcslice(FftComplexPlan!float.requirements(x.length));
+    if (prepared.status != FftStatus.success) return 1;
+    auto plan = prepared.value;
     assert(plan.length == x.length);
     auto binsResult = plan.tryRcFft(x);
-    if (binsResult.status != FftStatus.success) return;
+    if (binsResult.status != FftStatus.success) return 1;
     auto bins = binsResult.value;
     static assert(is(typeof(bins) == RCArray!Z));
     auto backResult = plan.tryRcIfft(bins.asSlice);
-    if (backResult.status != FftStatus.success) return;
+    if (backResult.status != FftStatus.success) return 1;
     auto back = backResult.value;
     assert(back.length == x.length);
     foreach (i, v; back) assert(abs(v - x[i]) < 1e-5);
+    return 0;
 }
 ```
 

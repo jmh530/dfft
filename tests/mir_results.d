@@ -32,7 +32,7 @@ void main() @safe nothrow @nogc
     auto emptyPlan = FftRealPlan!double.init;
     assert(emptyPlan.tryRcRfft(x).status == FftStatus.invalidPlan);
 
-    auto plan = prepareFft!RCArray(FftRealPlan!double.requirements(7));
+    auto plan = success(tryPrepareFft!RCArray(FftRealPlan!double.requirements(7)));
     auto padded = rcslice!double(9);
     auto signal = padded[1 .. $-1];
     signal.lightScope.field[] = x[];
@@ -49,8 +49,8 @@ void main() @safe nothrow @nogc
     auto invalid = plan.tryRcRfft(padded);
     assert(invalid.status == FftStatus.lengthMismatch && !invalid.value.length);
 
-    auto complexPlan = prepareFft!rcslice(FftComplexPlan!double.requirements(4));
-    auto arrayPlan = prepareFft!RCArray(complexPlan.spec);
+    auto complexPlan = success(tryPrepareFft!rcslice(FftComplexPlan!double.requirements(4)));
+    auto arrayPlan = success(tryPrepareFft!RCArray(complexPlan.spec));
     assert(complexPlan.hasUnordered && arrayPlan.hasUnordered);
     Sample[4] ordered = [Sample(1, 0), Sample(0, 1), Sample(2, 0), Sample(0, 3)];
     const saved = ordered;

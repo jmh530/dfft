@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Native plan constructors now throw `FftException` for unsupported lengths. Use `FftRealPlan!T.tryCreate(n)` or `FftComplexPlan!T.tryCreate(n)` to check the status. `prepareFft` now throws for invalid specifications and short table storage. Replace zero-length plan checks with `tryPrepareFft!Owner(spec)` and check `result.status`.
 - RC and custom allocator transforms now throw `FftException` for invalid arguments, and `make` transforms also throw it for short allocations. Replace empty-result checks with `tryRcRfft` or `tryMakeRfft` and compare `status` with `FftStatus.success`. All four transform directions have these variants. Exceptions from custom allocators still propagate.
 - Native array transforms now throw `FftException` on runtime validation failures. Use `tryFft`, `tryIfft`, `tryRfft` and `tryIrfft` for a nonthrowing `FftResult` with `status` and `value`. These also accept contiguous Mir inputs through `dfft_mir`.
 - Destination transforms now return `void` and throw `FftException` on invalid buffers. To handle failures without exceptions, replace boolean checks with an explicit comparison such as `plan.tryRfftInto(x, bins, work) == FftStatus.success`. The exception's `status` carries the same failure code.
