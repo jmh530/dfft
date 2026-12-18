@@ -85,8 +85,8 @@ Params:
     n = Original sample count N for one-off allocating real inverses.
     allocator = Phobos allocator for the result and temporary storage.
     output = Mutable destination of the indicated shape. Keep it disjoint
-        from input. The full complex transforms also allow the same buffer
-        as both input and output.
+        from input. Full complex transforms allow the same buffer for
+        one-off calls and for prepared plans with inPlace enabled.
     work = Disjoint complex workspace. Omit to use the GC or pass null
         for zero available elements. For one-off calls use fftWorkspaceLength
         for both complex directions, rfftWorkspaceLength for real forward
@@ -102,7 +102,8 @@ Returns:
     or a failure code and leave the destination unchanged on validation failure.
 Throws:
     Ordinary calls throw FftException on validation failure or short
-    allocation. Allocator exceptions propagate through both forms.
+    allocation. Allocator and external backend exceptions propagate
+    through both forms. Execution attributes depend on the backend.
 +/
 module dfft_mir;
 
@@ -127,7 +128,7 @@ private auto vector(A)(return scope ref A input)
 }
 
 private auto transform(alias execute, O, T, I)(scope const(I)[] input,
-    size_t expected, size_t length, size_t count) @safe nothrow @nogc
+    size_t expected, size_t length, size_t count)
 {
     import mir.rc.array : RCArray;
 
@@ -181,20 +182,19 @@ auto tryRcFft(A)(scope auto ref A input) @safe nothrow @nogc
     Throws: rcFft throws FftException for invalid lengths or plans.
         Both variants propagate Mir allocation errors.
 +/
-auto rcFft(P, A)(ref const P plan, scope auto ref A input) @safe
+auto rcFft(P, A)(ref const P plan, scope auto ref A input)
     if (__traits(hasMember, P, "scratchLength"))
 {
     return tryRcFft(plan, input).orThrow();
 }
 
 /// ditto
-auto tryRcFft(P, A)(ref const P plan, scope auto ref A input) @safe nothrow @nogc
+auto tryRcFft(P, A)(ref const P plan, scope auto ref A input)
     if (__traits(hasMember, P, "scratchLength"))
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     FftStatus execute(scope const(Complex!T)[] a, scope Complex!T[] b, scope Complex!T[] w)
-        @safe nothrow @nogc
     {
         return dfft.tryFftInto(plan, a, b, w);
     }
@@ -238,20 +238,19 @@ auto tryRcIfft(A)(scope auto ref A input) @safe nothrow @nogc
     Throws: rcIfft throws FftException for invalid lengths or plans.
         Both variants propagate Mir allocation errors.
 +/
-auto rcIfft(P, A)(ref const P plan, scope auto ref A input) @safe
+auto rcIfft(P, A)(ref const P plan, scope auto ref A input)
     if (__traits(hasMember, P, "scratchLength"))
 {
     return tryRcIfft(plan, input).orThrow();
 }
 
 /// ditto
-auto tryRcIfft(P, A)(ref const P plan, scope auto ref A input) @safe nothrow @nogc
+auto tryRcIfft(P, A)(ref const P plan, scope auto ref A input)
     if (__traits(hasMember, P, "scratchLength"))
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     FftStatus execute(scope const(Complex!T)[] a, scope Complex!T[] b, scope Complex!T[] w)
-        @safe nothrow @nogc
     {
         return dfft.tryIfftInto(plan, a, b, w);
     }
@@ -307,20 +306,19 @@ version (dfft_mir_test)
     Throws: rcRfft throws FftException for invalid lengths or plans.
         Both variants propagate Mir allocation errors.
 +/
-auto rcRfft(P, A)(ref const P plan, scope auto ref A input) @safe
+auto rcRfft(P, A)(ref const P plan, scope auto ref A input)
     if (__traits(hasMember, P, "scratchLength"))
 {
     return tryRcRfft(plan, input).orThrow();
 }
 
 /// ditto
-auto tryRcRfft(P, A)(ref const P plan, scope auto ref A input) @safe nothrow @nogc
+auto tryRcRfft(P, A)(ref const P plan, scope auto ref A input)
     if (__traits(hasMember, P, "scratchLength"))
 {
     scope x = vector(input);
     alias T = Unqual!(typeof(x[0]));
     FftStatus execute(scope const(T)[] a, scope Complex!T[] b, scope Complex!T[] w)
-        @safe nothrow @nogc
     {
         return dfft.tryRfftInto(plan, a, b, w);
     }
@@ -366,20 +364,19 @@ auto tryRcIrfft(A)(scope auto ref A input, size_t n) @safe nothrow @nogc
     Throws: rcIrfft throws FftException for invalid lengths or plans.
         Both variants propagate Mir allocation errors.
 +/
-auto rcIrfft(P, A)(ref const P plan, scope auto ref A input) @safe
+auto rcIrfft(P, A)(ref const P plan, scope auto ref A input)
     if (__traits(hasMember, P, "scratchLength"))
 {
     return tryRcIrfft(plan, input).orThrow();
 }
 
 /// ditto
-auto tryRcIrfft(P, A)(ref const P plan, scope auto ref A input) @safe nothrow @nogc
+auto tryRcIrfft(P, A)(ref const P plan, scope auto ref A input)
     if (__traits(hasMember, P, "scratchLength"))
 {
     scope x = vector(input);
     alias T = Scalar!(Unqual!(typeof(x[0])));
     FftStatus execute(scope const(Complex!T)[] a, scope T[] b, scope Complex!T[] w)
-        @safe nothrow @nogc
     {
         return dfft.tryIrfftInto(plan, a, b, w);
     }

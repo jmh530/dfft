@@ -61,8 +61,38 @@ private void checkMissingStorage() @safe nothrow @nogc
     }
 }
 
+private void checkBackend() @safe nothrow @nogc
+{
+    static struct Identity
+    {
+        enum inPlace = false;
+        static bool supports(size_t n) @safe pure nothrow @nogc { return n == 1; }
+        this(size_t n) @safe nothrow @nogc { assert(n == 1); }
+        void execute(bool inverse)(scope const(Sample)[] x, scope Sample[] y)
+            const @safe nothrow @nogc
+        {
+            y[0] = x[0];
+        }
+    }
+    auto plan = FftComplexPlan!(double, Identity).tryCreate(1).value;
+    auto input = RCArray!Sample(1);
+    input[0] = Sample(3, 4);
+    auto bins = success(plan.tryRcFft(input));
+    auto restored = success(plan.tryRcIfft(bins.asSlice));
+    assert(restored[0] == input[0]);
+    auto signal = success(plan.tryRcIrfft(bins));
+    assert(signal[0] == 3);
+    auto realPlan = FftRealPlan!(double, Identity).tryCreate(1).value;
+    auto half = success(realPlan.tryRcRfft(signal.asSlice));
+    assert(half[0] == Sample(3, 0));
+    Sample[2] work;
+    assert(realPlan.tryRfftInto(signal, bins, work) == FftStatus.success);
+    assert(bins[0] == half[0]);
+}
+
 void main() @safe nothrow @nogc
 {
+    checkBackend();
     checkMissingStorage();
     checkRetainedOwners();
     double[7] x = [1, 2, 3, 4, 5, 6, 7];

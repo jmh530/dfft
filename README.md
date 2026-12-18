@@ -2,7 +2,7 @@
 
 One-dimensional Fourier transforms for D. The core uses Phobos only. The library accepts **any positive transform length** that fits the required storage and preserves `float` or `double` precision.
 
-This checkout contains the unreleased two-plan API. See [Migrating from v0.2.0](CHANGELOG.md#migrating-from-v020). Use `FftComplexPlan!T` for full complex transforms and `FftRealPlan!T` for real signals. Both choose the algorithm from the length. Their pointer-free specifications are `FftComplexSpec!T` and `FftRealSpec!T`. The external backend adapter and unordered operations are experimental.
+This checkout contains the unreleased two-plan API. See [Migrating from v0.2.0](CHANGELOG.md#migrating-from-v020). Use `FftComplexPlan!T` for full complex transforms and `FftRealPlan!T` for real signals. Both choose the algorithm from the length. Their pointer-free specifications are `FftComplexSpec!T` and `FftRealSpec!T`. [External backends](#external-backends) and unordered operations are experimental.
 
 ## Try it
 
@@ -45,7 +45,7 @@ With `double[8] x`, both `rfft(x)` and `plan.rfft(x)` return `Sample[5]`. A dyna
 
 For five fixed bins, `irfft!8(bins)` and `plan.irfft!8(bins)` return `double[8]`. Omit the template argument on a plan to get a dynamic result, even with fixed bins. The plan checks the requested length at runtime and throws on a mismatch, including when two lengths have the same bin count.
 
-Fixed results use local storage for up to 32 KiB of temporary workspace and the GC above that limit. One-off calls count tables and scratch together. Prepared calls count only scratch. The limit excludes input and result arrays. Use the `try` variants with explicit workspace for guaranteed `nothrow @nogc` execution.
+Fixed results use local storage for up to 32 KiB of temporary workspace and the GC above that limit. One-off calls count tables and scratch together. Prepared calls count only scratch. The limit excludes input and result arrays. Native `try` transforms with explicit workspace guarantee `nothrow @nogc` execution.
 
 The [fixed array and Mallocator example](examples/results.d) shows both round trips. `makeFft`, `makeIfft`, `makeRfft` and `makeIrfft` request the result first, then one temporary buffer if needed. With a plan only scratch is temporary. Each call releases temporary storage before returning. Dispose the result with the same allocator. Invalid dimensions or short allocations throw `FftException`.
 
@@ -566,7 +566,33 @@ The forward sum uses exp(−2πijk/n) with DC first. Inversion uses the opposite
 
 Use `FftComplexPlan!T.supports(n)` or `FftRealPlan!T.supports(n)` to check a runtime length before constructing a plan. See [how to check for errors](#check-for-errors) for each allocation policy. There is no implicit padding, cropping or range conversion.
 
-If `plan.hasUnordered` is true, use `plan.fftUnordered(buffer)` and `plan.ifftUnordered(buffer)` as a matched pair for convolution or power computations that never index by frequency. Both return false without writing for unsupported lengths or a wrong buffer size. Never serialize that bin order or mix it with ordinary bins. The optional `dfft_backend.BackendPlan!(T, Backend)` adapter handles custom kernels under their own constraints.
+If `plan.hasUnordered` is true, use `plan.fftUnordered(buffer)` and `plan.ifftUnordered(buffer)` as a matched pair for convolution or power computations that never index by frequency. Both return false without writing for unsupported lengths or a wrong buffer size. Never serialize that bin order or mix it with ordinary bins.
+
+## External backends
+
+Select a complex kernel with the second template argument of either plan. The [runnable example](examples/backend.d) implements a small direct DFT and compares it with the native FFT. With its `Direct` kernel, `FftComplexPlan!(double, Direct)(8)` and `FftRealPlan!(double, Direct)(8)` support the same prepared calls as native plans. Multiple kernel types can coexist. One-off transforms and plans without a backend argument always use the native algorithms.
+
+Use `Plan.supports(n)` before construction or check `Plan.tryCreate(n).status`. Check `Plan.inPlace` on complex plans before reusing the same input and output. An out-of-place kernel rejects identical buffers with `FftStatus.overlap`. Partial overlap is always invalid. The checks run in release builds.
+
+| Prepared transform | Caller scratch in complex elements |
+| --- | --- |
+| External complex FFT or inverse | Zero. The kernel manages its own internal storage. |
+| Real FFT or inverse through either external plan | N for an in-place kernel, otherwise 2 × N |
+
+The real adapter uses a full-length complex transform and returns the same half spectrum as the native real plan. Query `scratchLength` on a real plan or `realScratchLength` on a complex plan. External backends manage their own coefficients. The native `requirements`, `spec`, caller-owned table operations and `prepareFft` remain native-only.
+
+### Implement a kernel
+
+Provide a type with the following members for `Z = Complex!T`.
+
+- `static bool supports(size_t n) @safe pure nothrow @nogc` and a constructor taking a supported positive length.
+- `enum inPlace` indicating whether the kernel accepts identical input and output.
+- `void execute(bool inverse)(scope const(Z)[] input, scope Z[] output) const`. Compute unscaled sums in natural order with a negative exponent for forward and a positive exponent for inverse. Preserve disjoint input. The adapter applies inverse scaling once.
+- Optionally, `void unordered(bool inverse)(scope Z[] buffer) const` for a matched pair of unscaled transforms in a private bin order.
+
+Plan construction and `tryCreate` initialize the kernel directly. A kernel owning a unique handle can disable copying and assignment. On success, `result.orThrow()` transfers a move-only plan and resets the status. It copies a copyable plan, so a kernel with an `@system` copy operation makes that call `@system` too. Use `result.value` directly after checking the status to avoid a copy.
+
+The kernel must release its resources across supported copies and moves and clean up partial allocations if setup throws. Execution attributes such as `@safe`, `pure`, `nothrow` and `@nogc` depend on the kernel. The `try` calls report dfft validation errors. Backend exceptions propagate, and a backend may allocate internally. Link any external libraries in the consuming application. The lower-level `dfft_backend.BackendPlan` adapter remains independently usable with its `forward` and `inverse` interface.
 
 ## Signal and statistics examples
 

@@ -11,9 +11,35 @@ private FftStatus failureOf(T)(scope lazy T expression) @safe
     return FftStatus.success;
 }
 
+private void checkExternal() @safe
+{
+    static struct OutOfPlace
+    {
+        enum inPlace = false;
+        static bool supports(size_t n) @safe pure nothrow @nogc { return n == 2; }
+        this(size_t n) @safe { enforce(n == 2); }
+        void execute(bool inverse)(scope const(Sample)[] x, scope Sample[] y) const @safe
+        {
+            enforce(false, "Invalid buffers reached the backend");
+        }
+    }
+    alias Plan = FftComplexPlan!(double, OutOfPlace);
+    enforce(failureOf(Plan(3)) == FftStatus.unsupportedLength);
+    auto plan = Plan(2);
+    Sample[3] a = [Sample(1, 0), Sample(2, 0), Sample(3, 0)];
+    auto saved = a;
+    enforce(plan.tryFftInto(a[0 .. 2], a[1 .. 3], null) == FftStatus.overlap);
+    enforce(failureOf(plan.ifftInto(a[0 .. 2], a[0 .. 2], null)) == FftStatus.overlap);
+    enforce(plan.tryFftInto(a, a, null) == FftStatus.lengthMismatch);
+    double[2] x = [1, 2];
+    enforce(plan.tryRfftInto(x, a[0 .. 2], null) == FftStatus.insufficientWorkspace);
+    enforce(a == saved);
+}
+
 // Run with contracts disabled so that failure checks cannot depend on assertions.
 void main() @safe
 {
+    checkExternal();
     auto realPlan = FftRealPlan!double(7);
     auto complexPlan = FftComplexPlan!double(7);
     double[7] x = [1, 2, 3, 4, 5, 6, 7];

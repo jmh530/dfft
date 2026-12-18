@@ -39,9 +39,24 @@ struct BackendPlan(T, Backend)
     +/
     this(size_t length)
     {
-        enforce(supports(length), "Unsupported complex FFT length");
-        n = length;
-        kernel = Backend(n);
+        bool accepted;
+        this(length, accepted);
+        enforce(accepted, "Unsupported complex FFT length");
+    }
+
+    /++ Params:
+            length = Proposed number of complex samples.
+            accepted = Set to true if the backend supports length.
+        Returns: A plan for length samples if accepted, otherwise a
+            zero-length plan without invoking the kernel constructor.
+        Throws: Exceptions from the backend constructor propagate.
+    +/
+    this(size_t length, out bool accepted)
+    {
+        accepted = supports(length);
+        n = accepted ? length : 0;
+        if (accepted) kernel = Backend(length);
+        else kernel = Backend.init;
     }
 
     /// Returns: Number of samples and bins.

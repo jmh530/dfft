@@ -30,6 +30,8 @@ ComplexLayout transforms a full spectrum in place. Its bins count equals length.
 
 ## Backend experiment
 
+The experiment below describes the v0.2.0 interface. For the current API see [external backends](../README.md#external-backends). Both plan types now accept a complex kernel. Real transforms use a full complex workspace, leaving specialized external real layouts for future work.
+
 [Eigen](https://libeigen.gitlab.io/eigen/docs-nightly/unsupported/group__FFT__Module.html) combines a configurable implementation type with default-selection macros for KISS, FFTW, MKL, PocketFFT and DUCC. Here each plan selects a concrete type. For example `ComplexPlan!(double, KissDouble)(97)` needs only [kiss.d](../benchmarks/kiss.d) and its matching C object. Multiple types coexist in the same binary. A DUB configuration forcing a global choice would obscure transitive dependencies. Runtime switching can wrap a finite set of plans at application level. Keep backend-specific factories or planning options there until there is another tested need.
 
 A complex backend provides the following provisional contract.

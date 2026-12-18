@@ -6,7 +6,7 @@ The [DUB opt-in experiment](opt_in.md) exercises the paired implementation from 
 
 For the two-plan API, start with the [forward transform comparison against v0.2.0](api.md) and the [complex result allocation follow-up](complex_copy.md). Both drivers compare implementations in one executable. The historical setup below applies to the earlier experiments.
 
-The native API has since been consolidated into [two plans](../README.md). The comparison drivers and ownership, allocation and UFCS prototypes in this directory measure the API from v0.2.0. They intentionally import the former type names and overloads. Reproduce those experiments against their original source from the checkout root. The current backend check, `kiss_check.d`, uses `-Isource` and the separate `dfft_backend` adapter.
+The native API has since been consolidated into [two plans](../README.md). The comparison drivers and ownership, allocation and UFCS prototypes in this directory measure the API from v0.2.0. They intentionally import the former type names and overloads. Reproduce those experiments against their original source from the checkout root. The current [KissFFT check](kiss_check.d) exercises both plan types with the out-of-place double kernel, comparing complex bins against direct sums and real bins against the native FFT.
 
 ```sh
 mkdir -p build/baseline-v020
@@ -156,7 +156,7 @@ export KISS=build/study/kiss2 POCKET=build/study/pocket EIGEN_D=../eigen-d
 export STUDY=/mnt/c/Users/ss4jo/.codex/visualizations/2026/12/12/01a26ae5-73ee-7830-ab0b-f35f9bb894b8/fftw-study
 # For the independent backend check only KISS is needed.
 gcc -O3 -march=native -Dkiss_fft_scalar=double -c "$KISS/kiss_fft.c" -o build/kiss.o
-"$L" -O3 -preview=dip1000 -Isource -Ibenchmarks -of=build/kiss_check benchmarks/kiss_check.d benchmarks/kiss.d source/dfft.d build/kiss.o
+"$L" -O3 -preview=dip1000 -Isource -Ibenchmarks -of=build/kiss_check benchmarks/kiss_check.d benchmarks/kiss.d source/dfft.d source/dfft_backend.d build/kiss.o
 build/kiss_check
 bash benchmarks/external.sh
 python3 benchmarks/posterior.py "$STUDY" "$L"

@@ -506,8 +506,131 @@ private void checkPreparation() @system
     }
 }
 
+// A backend may own a noncopyable handle and call a system library.
+private void checkExternalOwner()
+{
+    static struct Kernel
+    {
+        @disable this(this);
+        @disable void opAssign(Kernel other);
+        enum inPlace = false;
+        static int live;
+        private bool owns;
+        static bool supports(size_t n) @safe pure nothrow @nogc { return n == 1; }
+        this(size_t n) @safe nothrow @nogc
+        {
+            assert(n == 1);
+            owns = true;
+            live++;
+        }
+        ~this() @safe nothrow @nogc { if (owns) live--; }
+        void execute(bool inverse)(scope const(Sample)[] x, scope Sample[] y)
+            const @system nothrow @nogc
+        {
+            y[0] = x[0];
+        }
+    }
+
+    scope (exit) assert(Kernel.live == 0);
+    auto plan = FftComplexPlan!(double, Kernel)(1);
+    assert(Kernel.live == 1);
+    Sample[1] input = [Sample(4, 2)], output;
+    static assert(!__traits(compiles, () @safe { plan.fftInto(input, output, null); }));
+    auto allocator = Mallocator.instance;
+    auto bins = plan.makeFft(allocator, input);
+    scope (exit) allocator.dispose(bins);
+    assert(bins == input[]);
+
+    auto result = FftRealPlan!(double, Kernel).tryCreate(1);
+    auto realPlan = result.orThrow();
+    assert(Kernel.live == 2 && result.status == FftStatus.uninitialized);
+    auto signal = realPlan.makeIrfft(allocator, bins);
+    scope (exit) allocator.dispose(signal);
+    assert(signal[0] == 4);
+}
+
+// Model a reference-counted foreign handle. Constructing a new plan should
+// never call the retain hook. Copying an existing result should call it once.
+private struct TrackedKernel
+{
+    enum inPlace = false;
+    static int acquired, retained, released;
+    private bool owns;
+
+    static bool supports(size_t n) @safe pure nothrow @nogc { return n == 1 || n == 2; }
+
+    this(size_t n) @safe
+    {
+        acquired++;
+        scope (failure) released++;
+        if (n == 2) throw new Exception("kernel setup");
+        owns = true;
+    }
+
+    this(this) @system
+    {
+        if (owns) retained++;
+    }
+
+    ~this() @safe
+    {
+        if (owns) released++;
+    }
+
+    void execute(bool inverse)(scope const(Sample)[] x, scope Sample[] y)
+        const @safe nothrow @nogc
+    {
+        assert(owns);
+        y[0] = x[0];
+    }
+}
+
+private void checkBackendLifetime()
+{
+    import dfft_backend : BackendPlan;
+    alias K = TrackedKernel;
+    alias Low = BackendPlan!(double, K);
+    alias C = FftComplexPlan!(double, K);
+    alias R = FftRealPlan!(double, K);
+    K.acquired = K.retained = K.released = 0;
+    {
+        auto low = Low(1);
+        auto direct = C(1);
+        auto result = R.tryCreate(1);
+        assert(low.length == 1 && direct.length == 1);
+        assert(result.status == FftStatus.success && result.value.length == 1);
+        assert(K.acquired == 3 && !K.retained && !K.released);
+        static assert(!__traits(compiles, () @safe { auto copy = result.orThrow(); }));
+        {
+            auto copy = result.orThrow();
+            assert(copy.length == 1 && K.retained == 1 && !K.released);
+        }
+        assert(K.released == 1 && result.status == FftStatus.success);
+        double[1] x = [5];
+        assert(result.value.rfft(x)[0] == Sample(5, 0));
+    }
+    assert(K.released == 4);
+    assert(C.tryCreate(3).status == FftStatus.unsupportedLength);
+    assert(R.tryCreate(size_t.max).status == FftStatus.unsupportedLength);
+    assert(K.acquired == 3 && K.released == 4);
+    foreach (checked; [false, true])
+    {
+        try
+        {
+            if (checked) cast(void) C.tryCreate(2);
+            else cast(void) R(2);
+            assert(0);
+        }
+        catch (Exception e) { assert(e.msg == "kernel setup"); }
+        assert(K.acquired + K.retained == K.released);
+    }
+    assert(K.acquired == 5 && K.retained == 1 && K.released == 6);
+}
+
 void main()
 {
+    checkExternalOwner();
+    checkBackendLifetime();
     static foreach (n; [1, 7, 8, 11, 22]) checkPlanInterface!n();
     checkOwners();
     checkPreparation();

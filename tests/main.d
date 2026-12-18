@@ -822,4 +822,59 @@ private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
     p.forward(x[], bins[]);
     p.inverse(bins[], y[]);
     assert(x == y);
+
+    alias C = FftComplexPlan!(double, PairKernel);
+    alias R = FftRealPlan!(double, PairKernel);
+    static assert(!C.inPlace && FftComplexPlan!double.inPlace);
+    assert(C.tryCreate(1).status == FftStatus.unsupportedLength);
+    auto complexPlan = C.tryCreate(2).orThrow();
+    auto realPlan = R(2);
+    assert(!complexPlan.hasUnordered && !complexPlan.fftUnordered(x));
+    assert(complexPlan.tryFftInto(x, x, null) == FftStatus.overlap);
+    assert(complexPlan.fft(x[]) == bins[]);
+    assert(complexPlan.ifft(complexPlan.fft(x)) == x);
+    assert(realPlan.scratchLength == 4 && complexPlan.realScratchLength == 4);
+    double[2] signal = [3, 1];
+    Sample[4] work;
+    assert(realPlan.tryRfftInto(signal, bins, work[0 .. 3]) == FftStatus.insufficientWorkspace);
+    assert(realPlan.tryRfftInto(signal, bins, work) == FftStatus.success);
+    assert(bins == [Sample(4, 0), Sample(2, 0)]);
+    bins[0].im = bins[1].im = 99;
+    assert(realPlan.irfft!2(bins) == signal);
+    assert(complexPlan.irfft(bins) == signal[]);
+    assert(realPlan.irfft(realPlan.rfft(signal[])) == signal[]);
+}
+
+// The backend supplies unscaled sums. Both inverse paths normalize once.
+@safe pure nothrow @nogc unittest
+{
+    alias Z = Complex!float;
+    static struct Butterfly
+    {
+        enum inPlace = true;
+        static bool supports(size_t n) @safe pure nothrow @nogc { return n == 2; }
+        this(size_t n) @safe pure nothrow @nogc { assert(n == 2); }
+        void execute(bool inverse)(scope const(Z)[] x, scope Z[] y)
+            const @safe pure nothrow @nogc
+        {
+            const a = x[0], b = x[1];
+            y[0] = a + b;
+            y[1] = a - b;
+        }
+        void unordered(bool inverse)(scope Z[] x) const @safe pure nothrow @nogc
+        {
+            execute!inverse(x, x);
+        }
+    }
+    auto plan = FftComplexPlan!(float, Butterfly).tryCreate(2).value;
+    Z[2] x = [Z(2, 1), Z(1, 0)];
+    auto saved = x;
+    assert(plan.hasUnordered && plan.fftUnordered(x));
+    assert(plan.ifftUnordered(x) && x == saved);
+    assert(plan.tryFftInto(x, x, null) == FftStatus.success);
+    assert(plan.tryIfftInto(x, x, null) == FftStatus.success && x == saved);
+    float[2] signal = [1, 3], back;
+    Z[2] work;
+    assert(plan.tryRfftInto(signal, x, work) == FftStatus.success);
+    assert(plan.tryIrfftInto(x, back, work) == FftStatus.success && back == signal);
 }
