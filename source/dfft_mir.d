@@ -9,7 +9,8 @@ share the original data without copying the elements.
 `bins[]` borrows the native array. Keep an owner alive for every use
 of that array. Returning `bins[]` from a function that owns the last
 reference can leave the caller with a dangling slice, even in @safe code.
-Return `bins` or `bins.asSlice` instead.
+Return `bins` or `bins.asSlice` instead. Pass the owner directly to FFT
+operations. Do not save a native slice of a temporary RC result.
 +/
 module dfft_mir;
 
@@ -19,6 +20,8 @@ import std.traits : Unqual, isArray, isDynamicArray;
 
 private template Scalar(E : Complex!T, T) { alias Scalar = T; }
 
+// Borrow only for the immediate operation. The input may own the last
+// reference, even when the compiler would allow its native slice to escape.
 private auto vector(A)(return scope ref A input)
 {
     static if (is(A == typeof(null))) return null;
@@ -41,10 +44,14 @@ private auto transform(alias execute, O, T, I)(scope const(I)[] input,
     if (!length) return Result(FftStatus.invalidPlan);
     if (input.length != expected) return Result(FftStatus.lengthMismatch);
     auto output = RCArray!O(length);
-    auto work = RCArray!(Complex!T)(count);
-    const status = execute(input, output[], work[]);
-    if (status != FftStatus.success) return Result(status);
-    return Result(status, output);
+    {
+        scope work = RCArray!(Complex!T)(count);
+        scope destination = output[];
+        scope scratch = work[];
+        const status = execute(input, destination, scratch);
+        if (status != FftStatus.success) return Result(status);
+    }
+    return Result(FftStatus.success, output);
 }
 
 /++ Params:

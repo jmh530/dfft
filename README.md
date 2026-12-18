@@ -310,6 +310,10 @@ void main() @safe
 
 All four forms share the same elements. **Never return `bins[]` if the last owner goes out of scope on return.** The compiler can accept this even in `@safe` code. Return `bins` or `bins.asSlice` to keep the data alive.
 
+Pass the owner directly to transforms, for example `rcIrfft(bins, n)`. Avoid saving `rcRfft(x)[]` or `tryRcRfft(x).value[]` in a variable. The temporary owner can be destroyed at the end of that statement. If you need a native slice, keep a named owner alive and unchanged for the entire borrow. Use `scope` for the local slice and check the status before borrowing from a `try` result.
+
+For reusable coefficients, `tryPrepareFft!RCArray(spec)` retains the owner in the plan. When managing the tables yourself, keep the owner alive through initialization and every transform that uses those tables.
+
 If you previously relied on a Mir input producing a slice, change `rcRfft(x)[1 .. $]` to `rcRfft(x).asSlice[1 .. $]` for valid inputs. The following function returns an empty view on failure.
 
 ```d

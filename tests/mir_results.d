@@ -15,11 +15,56 @@ private R success(R)(FftResult!R result) @safe nothrow @nogc
 
 private auto withoutDC(scope const(double)[] x) @safe nothrow @nogc
 {
-    return success(tryRcRfft(x)).asSlice[1 .. $];
+    auto bins = success(tryRcRfft(x));
+    return bins.asSlice[1 .. $];
+}
+
+// The original plan, input and scratch owners all die here. Only the
+// returned plan copy and the owning spectrum may be used by the caller.
+private auto localSpectrum(P)(ref P copy) @safe nothrow @nogc
+{
+    auto original = success(tryPrepareFft!RCArray(FftRealPlan!double.requirements(7)));
+    copy = original;
+    scope input = RCArray!double(7);
+    foreach (i; 0 .. input.length) input[i] = i + 1;
+    return original.tryRcRfft(input);
+}
+
+private void checkRetainedOwners() @safe nothrow @nogc
+{
+    alias Plan = typeof(tryPrepareFft!RCArray(FftRealPlan!double.requirements(7)).value);
+    auto copy = Plan.init;
+    auto result = localSpectrum(copy);
+    static assert(is(typeof(result.value) == RCArray!Sample));
+    assert(result.status == FftStatus.success && result.value.length == 4);
+    auto bins = result.value;
+    result = typeof(result).init;
+    foreach (iteration; 0 .. 2)
+    {
+        auto back = success(copy.tryRcIrfft(bins));
+        assert(back.length == 7);
+        foreach (i, v; back[]) assert(abs(v - (i + 1)) < 1e-12);
+    }
+}
+
+// A pointer-backed Slice can accept a shape without allocating any
+// coefficients. Reject that empty backing store before initialization.
+private void checkMissingStorage() @safe nothrow @nogc
+{
+    import mir.ndslice.slice : Slice;
+    alias View = Slice!(Sample*);
+    enum spec = FftRealPlan!double.requirements(7);
+    static if (__traits(compiles, tryPrepareFft!View(spec)))
+    {
+        auto result = tryPrepareFft!View(spec);
+        assert(result.status == FftStatus.insufficientTables && !result.value.length);
+    }
 }
 
 void main() @safe nothrow @nogc
 {
+    checkMissingStorage();
+    checkRetainedOwners();
     double[7] x = [1, 2, 3, 4, 5, 6, 7];
     auto bins = success(tryRcRfft(x));
     static assert(is(typeof(bins) == RCArray!Sample));
