@@ -4,7 +4,14 @@
 
 ### Migrating from v0.2.0
 
-Choose a native plan by sample type. Both plans select the algorithm from the transform length, including powers of two.
+Choose `FftRealPlan!T` for real samples or `FftComplexPlan!T` for complex samples. Both plans select the algorithm from the transform length, including powers of two.
+
+Two changes can affect existing code even after it compiles.
+
+- **Check the bin count.** For eight samples, `GeneralPlan!double(8).bins` used to return 5. Its replacement, `FftComplexPlan!double(8).bins`, returns 8. Use `plan.realBins` for the five bins of a real transform.
+- **Check the result type.** Passing a fixed array now returns a fixed array for `fft`, `ifft` and `rfft`. With `double[8] x`, `rfft(x)` returns `Sample[5]`. Use `rfft(x[])` to keep the previous `Sample[]` result. For the inverse, `irfft(bins, 8)` still returns `double[]`. Use `irfft!8(bins)` with fixed bins for a `double[8]` result.
+
+#### Rename types and functions
 
 | v0.2.0 | Replacement |
 | --- | --- |
@@ -16,9 +23,7 @@ Choose a native plan by sample type. Both plans select the algorithm from the tr
 | `ComplexPlan!(T, Backend)` | `FftComplexPlan!(T, Backend)` for the new API or `dfft_backend.BackendPlan!(T, Backend)` for the original method names |
 | `inverseFft(bins)` | `ifft(bins)` |
 
-**Check calls that pass static arrays.** With `double[8] x`, `auto bins = rfft(x)` now infers `Sample[5]`. Use `rfft(x[])` to keep the previous `Sample[]` result. The same rule applies to `fft` and `ifft`. For the real inverse, `irfft(bins, 8)` still returns `double[]`. Use `irfft!8(bins)` with fixed bins for a `double[8]` result.
-
-**Update native plan and layout calls.**
+#### Update plan and layout calls
 
 - Replace `forward` and `inverse` with `fftInto` and `ifftInto` for complex data or `rfftInto` and `irfftInto` for real data. For an in-place complex transform, pass the same buffer twice, as in `plan.fftInto(x, x, scratch)`.
 - For real data on a complex plan, replace `forwardReal` and `inverseReal` with `rfftInto` and `irfftInto`. Use `realBins` and `realScratchLength`. The complex plan's `bins` counts the full spectrum.
@@ -26,7 +31,11 @@ Choose a native plan by sample type. Both plans select the algorithm from the tr
 - For native unordered transforms, check `plan.hasUnordered` and replace `forwardUnordered` and `inverseUnordered` with `fftUnordered` and `ifftUnordered`. Both return `false` without writing on unsupported plans or incorrect buffer lengths. The lower-level external backend adapter retains the previous method names.
 - External kernels must return `void` from both directions of `execute` and any optional `unordered` methods. Wrap foreign status codes and throw on failure. Previous adapters could silently discard a return code.
 
-**Choose how to handle validation failures.** Native plan constructors and ordinary native transforms throw `FftException` on validation failure. Its `status` field carries the same code returned by the corresponding `try` call. Destination calls return `void` on success. In nonthrowing code, check the status directly, as in `plan.tryRfftInto(x, bins, work) == FftStatus.success`.
+#### Handle validation failures
+
+Native plan constructors and ordinary native transforms throw `FftException` on validation failure. Its `status` field carries the same code returned by the corresponding `try` call. Destination calls return `void` on success. In nonthrowing code, check the status directly, as in `plan.tryRfftInto(x, bins, work) == FftStatus.success`.
+
+See [error handling and result ownership](docs/errors.md) for examples.
 
 ### New APIs
 
