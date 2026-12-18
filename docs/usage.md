@@ -1,0 +1,133 @@
+# Choosing a dfft transform
+
+[Back to dfft](../README.md) · [Worked example](#one-signal-three-ways) · [Function lookup](#function-lookup) · [Workspace sizes](#workspace-sizes)
+
+If you have a real signal and want to see its frequency content, start with `auto bins = rfft(samples);`. Keep the sample count if you want to recover the signal. When you start processing many signals of the same length, create a plan once.
+
+## Which approach fits my application?
+
+The table uses real samples `x`. Follow a link for a working example.
+
+| I want to… | Start with | What changes |
+| --- | --- | --- |
+| [Transform one signal](../examples/basic.d) | `rfft(x)` | dfft handles setup and returns the bins. |
+| [Keep the result size fixed](../examples/results.d) | `rfft(x)` with `double[8] x` | The result is a `Sample[5]`. Pass `x[]` for a dynamic array instead. |
+| [Process successive frames](#one-signal-three-ways) | `plan.rfft(x)` | The plan reuses its coefficients. Each call returns a result. |
+| [Reuse the output buffer](errors.md#write-into-an-existing-buffer) | `plan.rfftInto(x, bins)` | You supply the output. dfft can allocate temporary storage. |
+| [Avoid allocation in the loop](../examples/periodogram.d) | `plan.tryRfftInto(x, bins, scratch)` | Supply both buffers to a native plan and check the status. |
+| [Control storage during setup too](storage.md) | `spec.tryRfftInto(tables, x, bins, scratch)` | You initialize and retain the coefficient tables. |
+| [Use a Phobos allocator](errors.md#check-a-custom-allocation) | `makeRfft(allocator, x)` | Dispose of the result with the same allocator. |
+| [Share a result by reference counting](mir.md) | `rcRfft(x)` | The result is a Mir `RCArray`. |
+| [Use another FFT library](../examples/backend.d) | `FftRealPlan!(double, Kernel)(n)` | Your kernel supplies the complex FFT. The plan still offers real transforms. |
+
+## Choose the direction and data type
+
+Import `dfft` for the native API. Samples can use `float` or `double` precision. Complex values use `std.complex.Complex!T` at the same precision. `Sample` is shorthand for `Complex!double`.
+
+For a positive sample count `n`, the real spectrum has `m = n / 2 + 1` bins using integer division.
+
+| Operation | Call | Input | Result |
+| --- | --- | --- | --- |
+| Real signal to spectrum | `rfft(x)` | n real samples | m complex bins |
+| Spectrum to real signal | `irfft(bins, n)` | m complex bins | n real samples |
+| Complex signal to spectrum | `fft(z)` | n complex samples | n complex bins |
+| Spectrum to complex signal | `ifft(bins)` | n complex bins | n complex samples |
+
+The forward transform puts the sum of the samples in bin zero. The inverse divides by `n`, so you do not need to rescale the result.
+
+**Why does `irfft` need the length?** Eight and nine samples both produce five bins. For eight samples the last bin is the Nyquist frequency and its imaginary part is ignored. For nine samples that imaginary part matters. A plan remembers the original length. An `irfftInto` call takes it from the output buffer.
+
+## One signal, three ways
+
+This program computes the same spectrum three times. The samples add up to 15, so the first bin should be 15 each time.
+
+```d
+import dfft;
+import std.math : isClose;
+
+int main() @safe
+{
+    double[5] x = [1, 2, 3, 4, 5];
+
+    // One signal. The slice requests a dynamic result.
+    auto once = rfft(x[]);
+
+    // Many signals of the same length. Keep the plan.
+    auto plan = FftRealPlan!double(x.length);
+    auto planned = plan.rfft(x[]);
+
+    // Reuse the output and scratch buffers as well.
+    auto bins = new Sample[plan.bins];
+    auto scratch = new Sample[plan.scratchLength];
+    double[5] restored;
+    if (plan.tryRfftInto(x, bins, scratch) != FftStatus.success) return 1;
+    if (plan.tryIrfftInto(bins, restored, scratch) != FftStatus.success) return 1;
+
+    foreach (spectrum; [once, planned, bins])
+        assert(isClose(spectrum[0].re, 15.0, 1e-12, 1e-12));
+    foreach (i, value; restored)
+        assert(isClose(value, x[i], 1e-12, 1e-12));
+    return 0;
+}
+```
+
+For a stream of frames, put just the two `try` calls in the processing loop. Consume the bins before the next forward call overwrites them. If you only need the spectrum, omit the inverse and size scratch with `plan.forwardScratchLength`.
+
+## What does each plan support?
+
+| Capability | One-off call | Real plan | Complex plan |
+| --- | --- | --- | --- |
+| Real forward and inverse | Yes | Yes | Yes |
+| Complex forward and inverse | Yes | No | Yes |
+| Reuse coefficients | No | Yes | Yes |
+| Supply output and workspace | Yes | Yes | Yes |
+| Choose an external kernel | No | Yes | Yes |
+| Experimental unordered pair | No | No | Check `plan.hasUnordered` |
+
+Choose `FftRealPlan!T(n)` for real signals. For even lengths the native real plan packs pairs of samples into a half-length complex FFT. Choose `FftComplexPlan!T(n)` if you need complex transforms or want one plan for both kinds of data. On a complex plan, `bins` counts the full spectrum and `realBins` counts the real signal's spectrum.
+
+For an in-place complex transform, pass the same buffer twice, as in `plan.fftInto(z, z, scratch)`. With an external complex plan, check `plan.inPlace` first. Keep all other buffers disjoint. Partial overlap is invalid.
+
+Use the [experimental unordered pair](../README.md#experimental-unordered-transforms) when you never look up a particular frequency, for example when multiplying two spectra for convolution. Use the same plan throughout. For a plot or a spectrum you intend to save, use the ordinary transforms.
+
+## Function lookup
+
+Choose a column for the transform and a row for the result. Each cell gives the ordinary function followed by its status-returning equivalent.
+
+| Result | Complex forward | Complex inverse | Real forward | Real inverse |
+| --- | --- | --- | --- | --- |
+| Native array | `fft` / `tryFft` | `ifft` / `tryIfft` | `rfft` / `tryRfft` | `irfft` / `tryIrfft` |
+| Existing buffer | `fftInto` / `tryFftInto` | `ifftInto` / `tryIfftInto` | `rfftInto` / `tryRfftInto` | `irfftInto` / `tryIrfftInto` |
+| Phobos allocator | `makeFft` / `tryMakeFft` | `makeIfft` / `tryMakeIfft` | `makeRfft` / `tryMakeRfft` | `makeIrfft` / `tryMakeIrfft` |
+| Mir owner | `rcFft` / `tryRcFft` | `rcIfft` / `tryRcIfft` | `rcRfft` / `tryRcRfft` | `rcIrfft` / `tryRcIrfft` |
+
+Use the same names with a plan. For example, `makeIrfft(allocator, bins, n)` becomes `plan.makeIrfft(allocator, bins)`. Import both `dfft` and `dfft_mir` for Mir buffers or results. A Mir input alone does not select a reference-counted result.
+
+**Fixed arrays.** With `double[8] x`, `auto bins = rfft(x);` produces a `Sample[5]`. Use `irfft!8(bins)` or `plan.irfft!8(bins)` for a `double[8]` result. Fixed results can still use the garbage collector for temporary storage above 32 KiB.
+
+**Errors.** Ordinary calls in the table throw `FftException` on validation failure. A `try` call that writes into an existing buffer returns `FftStatus` directly. Other `try` calls in the table return an `FftResult`. Check `result.status == FftStatus.success` before using `result.value`. Exceptions from a kernel or allocator can still propagate. See [handling errors](errors.md).
+
+## Workspace sizes
+
+Count workspace in complex elements, even for a real signal. A one-off call needs room for coefficients and temporary calculations. A prepared native plan holds the coefficients, so you only supply scratch.
+
+| Call | One-off workspace | Real plan scratch | Complex plan scratch |
+| --- | --- | --- | --- |
+| `fftInto`, `ifftInto` | `fftWorkspaceLength!T(n)` | Unavailable | `plan.scratchLength` |
+| `rfftInto` | `rfftWorkspaceLength!T(n)` | `plan.forwardScratchLength` | `plan.realScratchLength` |
+| `irfftInto` | `irfftWorkspaceLength!T(n)` | `plan.scratchLength` | `plan.realScratchLength` |
+
+Omitting the workspace permits allocation. Passing `null` supplies zero elements. For native execution in `nothrow @nogc` code, use the status-returning destination calls with explicit workspace. [External kernels](../README.md#external-backends) can allocate internally.
+
+## Who owns the coefficients?
+
+Result storage and coefficient storage are independent. For example, a plan with garbage-collected coefficients can write into a stack array.
+
+| Setup | Who keeps the coefficients? | How to check setup |
+| --- | --- | --- |
+| `FftRealPlan!T(n)` or `FftComplexPlan!T(n)` | The native plan, using the garbage collector | Check `Plan.supports(n)` or use `Plan.tryCreate(n)` |
+| `prepareFft!Owner(spec)` | The plan, using your chosen owner | Check the status from `tryPrepareFft!Owner(spec)` |
+| `spec.initialize(tables)` | You keep the tables alive and unchanged | Check the returned boolean |
+| `FftComplexPlan!(T, Kernel)(n)` or `FftRealPlan!(T, Kernel)(n)` | The external kernel manages its own storage | Check `Plan.supports(n)` and handle kernel setup exceptions |
+
+Here `Plan` means the plan type you selected. To obtain a native specification, call `Plan.requirements(n)` and check that `spec.length` is nonzero. A valid plan can require zero table elements. See [supplying your own storage](storage.md) for complete examples.

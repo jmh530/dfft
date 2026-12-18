@@ -37,6 +37,8 @@ All four calls preserve the input. `Sample` is shorthand for `std.complex.Comple
 
 ## Where to go next
 
+Start with the [usage guide and comparison tables](docs/usage.md) to choose a transform, compare storage options or look up a function by name.
+
 - [Reuse a plan and buffers](#reuse-storage-at-arbitrary-lengths) for repeated transforms.
 - [Choose a result type](#choose-the-result-and-workspace) for fixed arrays, slices or custom allocators.
 - [Handle errors](docs/errors.md) with exceptions or status codes.
