@@ -1,5 +1,7 @@
 # Validation and performance · 2026-12-13
 
+The [DPosterior split-chain study](splits.md) compares five workspaces with the current two-plan API and separates the effect of pairing traces from skipping FFT reordering.
+
 For the two-plan API, start with the [forward transform comparison against v0.2.0](api.md) and the [complex result allocation follow-up](complex_copy.md). Both drivers compare implementations in one executable. The historical setup below applies to the earlier experiments.
 
 The native API has since been consolidated into [two plans](../README.md). The comparison drivers and ownership, allocation and UFCS prototypes in this directory measure the API from v0.2.0. They intentionally import the former type names and overloads. Reproduce those experiments against their original source from the checkout root. The current backend check, `kiss_check.d`, uses `-Isource` and the separate `dfft_backend` adapter.
