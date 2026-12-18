@@ -5,10 +5,16 @@ import std.complex : Complex;
 import std.exception : enforce;
 
 /++
-Fixed-length complex transforms in natural order. Execution borrows contiguous slices only for the call.
+Fixed-length complex transforms in natural order. Execution borrows
+contiguous slices only for the call. Both directions use unscaled sums.
+The adapter applies inverse normalization. Kernels wrapping a fallible
+library must check its result and throw on failure.
 Params:
     T = float or double.
-    Backend = Concrete kernel type with supports, inPlace and execute.
+    Backend = Kernel constructed with a supported length. Provide static
+        supports(size_t), a boolean inPlace constant and a const
+        execute!inverse method returning void. Optional unordered!inverse
+        operations are experimental.
 +/
 struct BackendPlan(T, Backend)
     if (is(T == float) || is(T == double))
@@ -22,6 +28,21 @@ struct BackendPlan(T, Backend)
     enum inPlace = Backend.inPlace;
     /// True if a matched pair of permutation-free operations is available.
     enum hasUnordered = __traits(hasMember, Backend, "unordered");
+
+    // A discarded error code would make a failed transform look successful.
+    // Use named-slice semantics so auto ref resolves as it does at execution.
+    private import std.traits : lvalueOf;
+    private alias Input = const(Z)[];
+    private alias Output = Z[];
+    static foreach (backward; [false, true])
+    {
+        static assert(is(typeof(lvalueOf!(const Backend).execute!backward(
+            lvalueOf!Input, lvalueOf!Output)) == void),
+            "Backend.execute must return void and handle backend errors");
+        static if (hasUnordered)
+            static assert(is(typeof(lvalueOf!(const Backend).unordered!backward(lvalueOf!Output)) == void),
+                "Backend.unordered must return void and handle backend errors");
+    }
 
     /++ Params:
             length = Proposed number of complex values.
@@ -96,7 +117,8 @@ struct BackendPlan(T, Backend)
         auto forward(scope Z[] buffer) const
         in (n && buffer.length == n)
         {
-            kernel.execute!false(buffer, buffer);
+            const(Z)[] input = buffer;
+            kernel.execute!false(input, buffer);
         }
     }
 
@@ -122,7 +144,8 @@ struct BackendPlan(T, Backend)
         auto inverse(scope Z[] buffer) const
         in (n && buffer.length == n)
         {
-            kernel.execute!true(buffer, buffer);
+            const(Z)[] input = buffer;
+            kernel.execute!true(input, buffer);
             normalize(buffer);
         }
     }

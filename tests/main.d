@@ -798,6 +798,56 @@ private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
     static assert(irfftWorkspaceLength!double(22) == 87);
 }
 
+// A raw error code must not disappear behind FftStatus.success.
+@safe unittest
+{
+    import dfft_backend : BackendPlan;
+
+    static struct Unchecked
+    {
+        enum inPlace = false;
+        static bool supports(size_t n) @safe pure nothrow @nogc { return n == 1; }
+        this(size_t n) @safe { assert(n == 1); }
+        int execute(bool inverse)(scope const(Sample)[] x, scope Sample[] y) const @safe
+        {
+            return -1;
+        }
+    }
+    static assert(!__traits(compiles, BackendPlan!(double, Unchecked).sizeof));
+
+    // Temporary slices select a void overload, but the adapter passes lvalues.
+    static struct RefStatus
+    {
+        enum inPlace = true;
+        static bool supports(size_t n) @safe pure nothrow @nogc { return n == 1; }
+        this(size_t n) @safe { assert(n == 1); }
+        auto execute(bool inverse)(scope const(Sample)[] x, auto ref Sample[] y) const @safe
+        {
+            static if (inverse && __traits(isRef, y)) return -1;
+        }
+    }
+    static assert(!__traits(compiles, BackendPlan!(double, RefStatus).sizeof));
+
+    static struct Checked
+    {
+        enum inPlace = true;
+        static bool supports(size_t n) @safe pure nothrow @nogc { return n == 1; }
+        this(size_t n) @safe { assert(n == 1); }
+        void execute(bool inverse)(scope const(Sample)[] x, scope Sample[] y) const @safe
+        {
+            throw new Exception("kernel execution");
+        }
+    }
+    auto plan = FftComplexPlan!(double, Checked)(1);
+    Sample[1] x = [Sample(1, 0)];
+    try
+    {
+        cast(void) plan.tryIfftInto(x, x, null);
+        assert(0);
+    }
+    catch (Exception e) { assert(e.msg == "kernel execution"); }
+}
+
 // The optional backend may support only separate input and output.
 @safe unittest
 {
