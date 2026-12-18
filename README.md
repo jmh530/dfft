@@ -2,12 +2,13 @@
 
 One-dimensional Fourier transforms for D. The core uses Phobos only. The library accepts **any positive transform length** that fits the required storage and preserves `float` or `double` precision.
 
-This checkout contains the [unreleased two-plan API](CHANGELOG.md). Use `FftComplexPlan!T` for full complex transforms and `FftRealPlan!T` for real signals. Both choose the algorithm from the length. Their pointer-free specifications are `FftComplexSpec!T` and `FftRealSpec!T`. The external backend adapter and unordered operations are experimental.
+This checkout contains the unreleased two-plan API. See [Migrating from v0.2.0](CHANGELOG.md#migrating-from-v020). Use `FftComplexPlan!T` for full complex transforms and `FftRealPlan!T` for real signals. Both choose the algorithm from the length. Their pointer-free specifications are `FftComplexSpec!T` and `FftRealSpec!T`. The external backend adapter and unordered operations are experimental.
 
 ## Try it
 
 ```d
 import dfft;
+import std.math : isClose;
 import std.stdio : writeln;
 
 void main() @safe
@@ -15,9 +16,13 @@ void main() @safe
     double[4] x = [1, 2, 3, 4];
     auto bins = rfft(x[]);
     writeln(bins); // [10+0i, -2+2i, -2+0i]
-    assert(irfft(bins, x.length) == x[]);
+    auto restored = irfft(bins, x.length);
+    foreach (i, value; restored)
+        assert(isClose(value, x[i], 1e-12, 1e-12));
 }
 ```
+
+Floating-point round trips can introduce small rounding errors. This example uses relative and absolute tolerances of `1e-12` for these double-precision samples.
 
 Use `fft` and `ifft` on slices of `std.complex.Complex!T` for full spectra. All four functions preserve their inputs. Qualify names with `dfft.` if you also import `std.numeric`.
 

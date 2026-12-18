@@ -2,20 +2,38 @@
 
 ## Unreleased
 
-- Native plan constructors now throw `FftException` for unsupported lengths. Use `FftRealPlan!T.tryCreate(n)` or `FftComplexPlan!T.tryCreate(n)` to check the status. `prepareFft` now throws for invalid specifications and short table storage. Replace zero-length plan checks with `tryPrepareFft!Owner(spec)` and check `result.status`.
-- RC and custom allocator transforms now throw `FftException` for invalid arguments, and `make` transforms also throw it for short allocations. Replace empty-result checks with `tryRcRfft` or `tryMakeRfft` and compare `status` with `FftStatus.success`. All four transform directions have these variants. Exceptions from custom allocators still propagate.
-- Native array transforms now throw `FftException` on runtime validation failures. Use `tryFft`, `tryIfft`, `tryRfft` and `tryIrfft` for a nonthrowing `FftResult` with `status` and `value`. These also accept contiguous Mir inputs through `dfft_mir`.
-- Destination transforms now return `void` and throw `FftException` on invalid buffers. To handle failures without exceptions, replace boolean checks with an explicit comparison such as `plan.tryRfftInto(x, bins, work) == FftStatus.success`. The exception's `status` carries the same failure code.
-- Specifications now check `initialize` and return a boolean. Replace `forward` and `inverse` with `fftInto` and `ifftInto` for complex samples or `rfftInto` and `irfftInto` for real samples. Pass tables first, then input, output and explicit scratch. Each operation also has a `try` variant.
-- All prepared plans expose `spec` and `forwardScratchLength`. Complex plans with custom table owners also expose `hasUnordered`, `fftUnordered` and `ifftUnordered`.
-- All four `dfft_mir` RC transforms now return `RCArray`, including prepared calls with Mir slice inputs. Use `bins.asSlice` for a Mir vector that shares ownership. Only use `bins[]` while an owner remains alive. The native module still builds with Phobos alone.
-- Accept contiguous Mir vectors and `RCArray` directly in one-off and prepared transforms when both modules are imported. The `Into` functions also accept Mir destinations and workspace.
-- Added fixed-array results for one-off and prepared transforms, including `irfft!N` and `plan.irfft!N` for a known real length. Pass slices to `fft`, `ifft` and `rfft` for dynamic results. `plan.irfft(bins)` still returns a dynamic array.
-- Use `makeFft`, `makeIfft`, `makeRfft` and `makeIrfft` with a Phobos allocator. Choose reusable table storage separately with `prepareFft!Owner`.
-- Consolidated the native plans into `FftComplexPlan!T` and `FftRealPlan!T`. Their `requirements(n)` queries return `FftComplexSpec!T` and `FftRealSpec!T`. Powers of two use radix two internally.
-- Replaced `inverseFft` with `ifft`. Use `plan.fftInto(x, x, scratch)` for in-place complex execution or `plan.fftInto(x, bins, scratch)` for a separate result. All four transforms have one-off and prepared allocating and checked destination forms.
-- For real data on a complex plan, use `realBins` and `realScratchLength`. Its `bins` now counts the full complex spectrum.
-- Check `hasUnordered` before using `fftUnordered` and `ifftUnordered`. Moved custom kernel integration to the experimental `dfft_backend.BackendPlan` adapter.
+### Migrating from v0.2.0
+
+Choose a native plan by sample type. Both plans select the algorithm from the transform length, including powers of two.
+
+| v0.2.0 | Replacement |
+| --- | --- |
+| `FftPlan` | `FftComplexPlan!double` |
+| `ComplexPlan!T`, `GeneralPlan!T` | `FftComplexPlan!T` |
+| `RealPlan!T`, `GeneralRealPlan!T` | `FftRealPlan!T` |
+| `ComplexLayout!T` | `FftComplexSpec!T` |
+| `RealLayout!T` | `FftRealSpec!T` |
+| `ComplexPlan!(T, Backend)` | `dfft_backend.BackendPlan!(T, Backend)` (experimental) |
+| `inverseFft(bins)` | `ifft(bins)` |
+
+**Check calls that pass static arrays.** With `double[8] x`, `auto bins = rfft(x)` now infers `Sample[5]`. Use `rfft(x[])` to keep the previous `Sample[]` result. The same rule applies to `fft` and `ifft`. For the real inverse, `irfft(bins, 8)` still returns `double[]`. Use `irfft!8(bins)` with fixed bins for a `double[8]` result.
+
+**Update native plan and layout calls.**
+
+- Replace `forward` and `inverse` with `fftInto` and `ifftInto` for complex data or `rfftInto` and `irfftInto` for real data. For an in-place complex transform, pass the same buffer twice, as in `plan.fftInto(x, x, scratch)`.
+- For real data on a complex plan, replace `forwardReal` and `inverseReal` with `rfftInto` and `irfftInto`. Use `realBins` and `realScratchLength`. The complex plan's `bins` counts the full spectrum.
+- For caller-owned tables, check the boolean returned by `spec.initialize(tables)`. Pass tables first, then input, output and explicit scratch, as in `spec.fftInto(tables, x, x, null)` when no scratch is needed.
+- For native unordered transforms, check `plan.hasUnordered` and replace `forwardUnordered` and `inverseUnordered` with `fftUnordered` and `ifftUnordered`. Both return `false` without writing on unsupported plans or incorrect buffer lengths. The experimental external backend adapter retains the previous method names.
+
+**Choose how to handle validation failures.** Native plan constructors and ordinary native transforms throw `FftException` on validation failure. Its `status` field carries the same code returned by the corresponding `try` call. Destination calls return `void` on success. In nonthrowing code, check the status directly, as in `plan.tryRfftInto(x, bins, work) == FftStatus.success`.
+
+### New APIs
+
+- Use `FftRealPlan!T.tryCreate(n)` or `FftComplexPlan!T.tryCreate(n)` for plan construction and `tryFft`, `tryIfft`, `tryRfft` or `tryIrfft` for array results. Each returns an `FftResult`. Check `result.status == FftStatus.success` before using `result.value`.
+- Reuse initialized coefficients with prepared allocating transforms. Fixed-array inputs follow the same rules as one-off calls. Use `plan.irfft!N(bins)` for a fixed real result or `plan.irfft(bins)` for a dynamic array.
+- Use `prepareFft!Owner(spec)` or `tryPrepareFft!Owner(spec)` to choose coefficient storage. All prepared plans expose `spec` and `forwardScratchLength`. The throwing form reports invalid specifications or short storage with `FftException`. Both forms propagate owner exceptions.
+- Allocate results with a Phobos allocator using `makeFft`, `makeIfft`, `makeRfft` or `makeIrfft`. Use the corresponding `tryMake` variants to check validation and short allocation failures by status. Allocator exceptions propagate through both forms.
+- Import `dfft_mir` alongside `dfft` to use contiguous Mir vectors and `RCArray` as inputs, destinations or workspace. The optional `rcFft`, `rcIfft`, `rcRfft` and `rcIrfft` calls return an `RCArray` and have matching `tryRc` variants. Use `bins.asSlice` to share ownership. Keep an owner alive while using `bins[]`. The native module still builds with Phobos alone.
 
 ## 0.2.0 (2026-12-14)
 
