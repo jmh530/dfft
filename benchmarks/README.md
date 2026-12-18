@@ -6,7 +6,30 @@ The [DUB opt-in experiment](opt_in.md) exercises the paired implementation from 
 
 For the two-plan API, start with the [forward transform comparison against v0.2.0](api.md) and the [complex result allocation follow-up](complex_copy.md). Both drivers compare implementations in one executable. The historical setup below applies to the earlier experiments.
 
-The native API has since been consolidated into [two plans](../README.md). The comparison drivers and ownership, allocation and UFCS prototypes in this directory measure the API from v0.2.0. They intentionally import the former type names and overloads. Reproduce those experiments against their original source from the checkout root. The current [KissFFT check](kiss_check.d) exercises both plan types with the out-of-place double kernel, comparing complex bins against direct sums and real bins against the native FFT.
+The native API has since been consolidated into [two plans](../README.md). The comparison drivers and ownership, allocation and UFCS prototypes in this directory measure the API from v0.2.0. They intentionally import the former type names and overloads. Reproduce those experiments against their original source from the checkout root. The [external kernel checks](#external-kernel-checks) use the current API.
+
+## External kernel checks
+
+The [shared check](backend_check.d) exercises the supported natural-order interface through two experimental adapters. [KissFFT](kiss.d) stores forward and inverse configurations and requires separate buffers. [PocketFFT](pocket.d) stores the length, accepts identical input and output, and delegates each call to the public C++ `c2c` function. The [bridge](pocket_bridge.cpp) copies values into live C++ complex objects, preserves the aliasing mode, and catches C++ exceptions. The D wrapper checks the returned status. These checks measure correctness. The bridge copies and per-call allocations make it unsuitable for timing the FFT alone.
+
+From the repository root, set `KISS` and `POCKET` to the source directories at the [pinned revisions](#optional-ubuntu-experiments). Set `DC` to an absolute compiler path. Each adapter can be built independently. The checks passed on Ubuntu WSL x86-64 with GCC/G++ 13.3.0, DMD 2.114.0 (`-O`) and LDC 1.43.0 (replace `-O` with `-O3 -release -boundscheck=on`).
+
+```sh
+mkdir -p build/backends
+gcc -O2 -Dkiss_fft_scalar=double -c "$KISS/kiss_fft.c" -o build/backends/kiss.o
+"$DC" -O -preview=dip1000 -i -Isource -Ibenchmarks -of=build/backends/kiss_check benchmarks/kiss_check.d build/backends/kiss.o
+build/backends/kiss_check
+
+g++ -std=c++17 -O2 -Wall -Wextra -I"$POCKET" -c benchmarks/pocket_bridge.cpp -o build/backends/pocket_bridge.o
+"$DC" -O -preview=dip1000 -i -Isource -Ibenchmarks -of=build/backends/pocket_check benchmarks/pocket_check.d build/backends/pocket_bridge.o -L-lstdc++
+build/backends/pocket_check
+```
+
+To test both double kernels in one process, add `-version=WithKiss` (DMD) or `--d-version=WithKiss` (LDC) and `build/backends/kiss.o` to the PocketFFT link command. The additional test inverts each library's natural-order output with the other library at lengths 15, 64, 97 and 257.
+
+KissFFT double and PocketFFT float and double passed at lengths 2, 3, 5, 8, 15, 25, 97, 240, 257 and 1,009. PocketFFT also passed at length 1. Each run compares every complex bin with a direct DFT, checks inverse normalization, and compares the real adapter with native real transforms. It exercises copied plans, input preservation, exact aliasing or rejection, short scratch, and imaginary DC and Nyquist components. The `enforce` checks remain active in release builds. Both adapters cap lengths at 2²⁰ and depend on the tested interleaved complex representation.
+
+## Historical v0.2.0 setup
 
 ```sh
 mkdir -p build/baseline-v020
@@ -154,10 +177,6 @@ See [licensing](../notes/licensing.md) before linking. No optional source or bin
 export L
 export KISS=build/study/kiss2 POCKET=build/study/pocket EIGEN_D=../eigen-d
 export STUDY=/mnt/c/Users/ss4jo/.codex/visualizations/2026/12/12/01a26ae5-73ee-7830-ab0b-f35f9bb894b8/fftw-study
-# For the independent backend check only KISS is needed.
-gcc -O3 -march=native -Dkiss_fft_scalar=double -c "$KISS/kiss_fft.c" -o build/kiss.o
-"$L" -O3 -preview=dip1000 -Isource -Ibenchmarks -of=build/kiss_check benchmarks/kiss_check.d benchmarks/kiss.d source/dfft.d source/dfft_backend.d build/kiss.o
-build/kiss_check
 bash benchmarks/external.sh
 python3 benchmarks/posterior.py "$STUDY" "$L"
 ```
