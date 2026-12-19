@@ -4,6 +4,8 @@
 
 ## Query storage requirements
 
+Count bins, coefficients and scratch in `Complex!T` elements. If your allocator takes bytes, multiply each count by `Complex!T.sizeof` and allow for `Complex!T.alignof` when positioning the buffer. The size of `Complex!real` depends on the target. For example, five bins require 160 bytes on x86-64 Ubuntu with DMD 2.114.0, plus any padding needed to align the start.
+
 Call `FftRealPlan!T.requirements(n)` for an `FftRealSpec!T` or `FftComplexPlan!T.requirements(n)` for an `FftComplexSpec!T`. Use the specification to budget memory before constructing a plan or to supply every buffer yourself. It works at compile time and at runtime. Check `layout.length != 0` for a supported size. A valid transform can have zero table or scratch elements.
 
 ```d

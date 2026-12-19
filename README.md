@@ -1,6 +1,6 @@
 # dfft
 
-dfft computes one-dimensional Fourier transforms in D. The native implementation uses only Phobos and works with `float` and `double` at any positive length that fits in memory. It never pads or crops your signal.
+dfft computes one-dimensional Fourier transforms in D. The native implementation uses only Phobos and works with `float`, `double` and `real` at any positive length that fits in memory. It never pads or crops your signal.
 
 This checkout contains the unreleased v0.3.0 API. [Upgrading from v0.2.0?](CHANGELOG.md#migrating-from-v020)
 
@@ -40,6 +40,7 @@ All four calls preserve the input. `Sample` is shorthand for `std.complex.Comple
 Start with the [usage guide and comparison tables](docs/usage.md) to choose a transform, compare storage options or look up a function by name.
 
 - [Reuse a plan and buffers](#reuse-storage-at-arbitrary-lengths) for repeated transforms.
+- [Choose a precision](docs/usage.md#choose-a-precision) and check whether D's `real` gives you more precision than `double` on your target.
 - [Choose a result type](#choose-the-result-and-workspace) for fixed arrays, slices or custom allocators.
 - [Handle errors](docs/errors.md) with exceptions or status codes.
 - [Supply your own storage](docs/storage.md) for coefficient tables and temporary buffers.
@@ -51,7 +52,7 @@ Start with the [usage guide and comparison tables](docs/usage.md) to choose a tr
 
 If you process many signals of the same length, create a plan once. It stores the coefficients used by the FFT. Allocate the output and a temporary buffer (scratch) once too. The loop below transforms three signals without allocating again.
 
-Use `FftRealPlan!double` for real samples or `FftComplexPlan!double` for complex samples. Substitute `float` for single precision. The plan chooses an algorithm for the length you give it.
+Use `FftRealPlan!double` for real samples or `FftComplexPlan!double` for complex samples. Substitute `float` or `real` to match your sample type. The plan chooses an algorithm for the length you give it.
 
 ```d
 import dfft;
@@ -201,6 +202,8 @@ The real adapter uses a full-length complex transform and returns the same half 
 
 ### Implement a kernel
 
+Choose a kernel that supports the plan's scalar type. For `real`, verify that the external library's precision, storage size and alignment match the D type before passing buffers across a language boundary. The KissFFT and PocketFFT examples do not provide `real` kernels.
+
 Provide a type with the following members for `Z = Complex!T`.
 
 - `static bool supports(size_t n) @safe pure nothrow @nogc` and a constructor taking a supported positive length.
@@ -247,7 +250,7 @@ dmd -run tests/run.d --mir ../mir-algorithm/source ../mir-core/source dmd ldc2
 
 The native suite runs the unit tests with default settings and with `-preview=dip1000`. It keeps DIP1000 enabled for [allocation and ownership tests](tests/allocation.d), [release-mode buffer checks](tests/checked.d), [fixed-result stack checks](tests/fixed_stack.d), the optimized [direct DFT comparison](tests/sweep.d) and every D program in `examples/`. Both suites stop at the first failure with a nonzero exit status.
 
-The comparison checks every real and complex forward bin and the normalized round trip for lengths 1 through 513 in both precisions. It reports the largest forward error divided by length and the largest absolute round-trip error. Both must stay below 100 times the scalar type's epsilon for these signals.
+The comparison checks every real and complex forward bin and the normalized round trip for lengths 1 through 513 with `float`, `double` and `real`. It reports the largest forward error divided by length and the largest absolute round-trip error. Both must stay below 100 times the scalar type's epsilon for these signals.
 
 The unit tests check that initializing caller-owned tables and reusing plans and specifications leave the current thread's GC allocation count unchanged. This counter excludes C heap allocations. The [allocator example](examples/allocators.d) also exhausts a small region during setup and verifies that a subsequent transform can reuse the space.
 

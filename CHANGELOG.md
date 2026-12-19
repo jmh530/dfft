@@ -8,6 +8,7 @@ This release replaces the separate power-of-two and general plans with two plans
 
 ### Highlights
 
+- Use D's `real` type for real and complex transforms, including Mir buffers and compatible external kernels. [Check your compiler and target](docs/usage.md#choose-a-precision) for extra precision. `Sample` remains an alias for `Complex!double`.
 - Reuse a plan whether you want a new array on each call or prefer to [supply your own buffers](docs/storage.md).
 - Choose between exceptions and [explicit status checks](docs/errors.md). With caller-supplied workspace, native `try` transforms can run in `nothrow @nogc` code.
 - Use [Mir slices and reference-counted results](docs/mir.md) without adding Mir to applications that only use the native API.

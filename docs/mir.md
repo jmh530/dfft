@@ -4,6 +4,8 @@
 
 ## Pass a Mir buffer
 
+Use the same scalar type throughout a transform. For example, a vector of `real` samples needs `Complex!real` bins and scratch. The [precision guide](usage.md#choose-a-precision) explains when `real` provides additional precision.
+
 Add `mir-algorithm` to the calling project and import both `dfft` and `dfft_mir`. Pass an `RCArray` or a contiguous one-dimensional Mir slice directly to the one-off and prepared transforms. The adapter borrows the underlying array for the call. Strided views and higher-dimensional slices are unsupported.
 
 The operation determines who owns the result. For Mir inputs, `rfft` returns a native GC array, `makeRfft` returns a native array owned by the supplied allocator, and `rcRfft` returns reference-counted storage. With `rfftInto`, mix native and Mir buffers for input, destination and workspace. The other three transforms follow the same rules.

@@ -20,9 +20,40 @@ The table uses real samples `x`. Follow a link for a working example.
 | [Share a result by reference counting](mir.md) | `rcRfft(x)` | The result is a Mir `RCArray`. |
 | [Use another FFT library](../examples/backend.d) | `FftRealPlan!(double, Kernel)(n)` | Your kernel supplies the complex FFT. The plan still offers real transforms. |
 
+## Choose a precision
+
+Start with `double` for general use. The **kind of signal** determines whether you use `rfft` or `fft`. The **scalar type** determines the precision of each sample component. For instance, `FftRealPlan!double` takes a real-valued signal stored as doubles, while `FftComplexPlan!real` takes complex samples with two `real` components each.
+
+| Scalar type | Complex bins and scratch | When to use it |
+| --- | --- | --- |
+| `float` | `Complex!float` | Single precision is sufficient and you want smaller buffers. |
+| `double` | `Complex!double` (also called `Sample`) | You want double precision across platforms. |
+| `real` | `Complex!real` | Your target offers extra precision and the calculation benefits from it. |
+
+Check `real.mant_dig > double.mant_dig` to see whether `real` has more precision on your compiler and target. On x86-64 we measured 64 significand bits with DMD 2.114.0 on Windows and Ubuntu and with LDC 1.43.0 on Ubuntu. Windows LDC 1.43.0 gave 53 bits, the same as `double`. Extended precision can cost considerably more time and memory.
+
+This example keeps the signal, bins and reconstructed samples at the same precision. The `L` suffix makes each fractional literal a `real` from the start.
+
+```d
+import dfft;
+import std.complex : Complex;
+import std.math : abs;
+
+void main() @safe
+{
+    real[4] x = [0.1L, 0.2L, 0.3L, 0.4L];
+    auto plan = FftRealPlan!real(x.length);
+    auto bins = plan.rfft(x);
+    static assert(is(typeof(bins) == Complex!real[3]));
+    auto back = plan.irfft!4(bins);
+    foreach (i, value; back)
+        assert(abs(value - x[i]) < 8 * real.epsilon);
+}
+```
+
 ## Choose the direction and data type
 
-Import `dfft` for the native API. Samples can use `float` or `double` precision. Complex values use `std.complex.Complex!T` at the same precision. `Sample` is shorthand for `Complex!double`.
+Import `dfft` for the native API and `std.complex : Complex` when you need to name the complex type explicitly.
 
 For a positive sample count `n`, the real spectrum has `m = n / 2 + 1` bins using integer division.
 
