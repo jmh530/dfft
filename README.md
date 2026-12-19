@@ -242,11 +242,13 @@ From the repository root, pass one or more compiler names or quoted executable p
 dmd -run tests/run.d dmd ldc2
 ```
 
-Run the optional Mir suite separately with the two source directories followed by one or more compilers. This checks contiguous buffers, reference-counted results and the Mir Ddoc example with DIP1000. It repeats the buffer tests with DIP1008 to exercise throwing calls in `@nogc` code.
+Run the optional Mir suite separately with the two source directories followed by one or more compilers. It checks contiguous buffers, reference-counted results and the Mir Ddoc example with DIP1000.
 
 ```sh
 dmd -run tests/run.d --mir ../mir-algorithm/source ../mir-core/source dmd ldc2
 ```
+
+The suite repeats the buffer tests twice. The DIP1008 run exercises throwing calls in `@nogc` code. The optimized run enables inlining and keeps assertions on to check that a successful transform still reports success after a length error is caught.
 
 The native suite runs the unit tests with default settings and with `-preview=dip1000`. It keeps DIP1000 enabled for [allocation and ownership tests](tests/allocation.d), [release-mode buffer checks](tests/checked.d), [fixed-result stack checks](tests/fixed_stack.d), the optimized [direct DFT comparison](tests/sweep.d) and every D program in `examples/`. Both suites stop at the first failure with a nonzero exit status.
 
