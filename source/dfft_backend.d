@@ -10,14 +10,14 @@ contiguous slices only for the call. Both directions use unscaled sums.
 The adapter applies inverse normalization. Kernels wrapping a fallible
 library must check its result and throw on failure.
 Params:
-    T = float or double.
+    T = float, double or real.
     Backend = Kernel constructed with a supported length. Provide static
         supports(size_t), a boolean inPlace constant and a const
         execute!inverse method returning void. Optional unordered!inverse
         operations are experimental.
 +/
 struct BackendPlan(T, Backend)
-    if (is(T == float) || is(T == double))
+    if (is(T == float) || is(T == double) || is(T == real))
 {
     private alias Z = Complex!T;
     private Backend kernel;

@@ -47,7 +47,7 @@ void main() {}
 @safe unittest
 {
     import std.meta : AliasSeq;
-    static foreach (T; AliasSeq!(float, double))
+    static foreach (T; AliasSeq!(float, double, real))
     {{
         Complex!T[512] left, right, product, factor;
         foreach (n; [8, 16, 32, 64, 128, 256, 512])
@@ -68,9 +68,9 @@ void main() {}
             assert(plan.ifftUnordered(a));
             foreach (k; 0 .. n)
             {
-                auto expected = Sample(0, 0);
+                auto expected = Wide(0, 0);
                 foreach (j; 0 .. n) expected += x[j] * y[(k + n - j) % n];
-                assert(abs(Sample(a[k].re, a[k].im) - expected) < 16 * n * T.epsilon);
+                assert(abs(Wide(a[k].re, a[k].im) - expected) < 16 * n * T.epsilon);
             }
         }
     }}
@@ -202,6 +202,7 @@ private enum Kind { random, tone, constant, alternating, sparse, large, small }
 {
     validate!float();
     validate!double();
+    validate!real();
 }
 
 // Invalid sizes and overlap are reported without writing to the destination.
@@ -287,6 +288,67 @@ private enum Kind { random, tone, constant, alternating, sparse, large, small }
     assert(abs(bins[4].re - 8) <= 16 * double.epsilon);
 }
 
+// A single impulse at index 1 gives the eighth roots of unity. Rounding
+// the angle to double loses precision even when the output type is real.
+@safe unittest
+{
+    real[8] x = [0, 1, 0, 0, 0, 0, 0, 0];
+    auto plan = FftRealPlan!real(x.length);
+    auto bins = plan.rfft(x);
+    static assert(is(typeof(bins) == Wide[5]));
+    const root = sqrt(0.5L);
+    assert(abs(bins[1] - Wide(root, -root)) < 4 * real.epsilon);
+    auto back = plan.irfft!8(bins);
+    static assert(is(typeof(back) == real[8]));
+    foreach (i, v; back) assert(abs(v - x[i]) < 8 * real.epsilon);
+
+    // The sum retains the small difference even on targets where real
+    // has more significand bits than double.
+    x[0] = -1 + 8 * real.epsilon;
+    assert(rfft(x)[0].re == 8 * real.epsilon);
+    static if (real.max_exp > double.max_exp)
+    {
+        x[] = 0;
+        x[0] = real(double.max) * 4;
+        foreach (z; rfft(x)) assert(z == Wide(x[0], 0));
+    }
+}
+
+// Independent forward bins, computed with 65-digit Python Decimal arithmetic
+// and Taylor series for sine and cosine. With w = exp(-2*pi*i*k/n), each
+// reference is x[1]*w + x[4]*w^^4. The inputs are exact in binary.
+@safe unittest
+{
+    static void check(size_t n, size_t k, Wide expected) @safe
+    {
+        import std.format : format;
+        auto x = new Wide[n];
+        x[] = Wide(0, 0);
+        x[1] = Wide(1, -0.5L);
+        x[4] = Wide(-0.25L, 0.75L);
+        const error = abs(fft(x)[k] - expected);
+        assert(error < 32 * real.epsilon, format("fft n=%s k=%s error=%s", n, k, error));
+    }
+
+    // Mixed radix (7 * 5), then Bluestein with 32- and 24-point convolutions.
+    check(35, 9, Wide(-0.656426089671852176982738538829037643L,
+                      -0.193974236217425781092854077653602823L));
+    check(17, 12, Wide(-0.575557225946104636734056552231264963L,
+                        1.209170082202498622208924295546094043L));
+    // Bin 10 is sensitive to rounding the radix-three sine to double.
+    check(11, 10, Wide(0.708476944279607513099334011216028638L,
+                      -0.560068893007521371309472635483798433L));
+
+    // Packing 22 real samples invokes the 11-point complex transform.
+    real[22] x;
+    x[] = 0;
+    x[1] = 1;
+    x[4] = -0.25L;
+    const expected = Wide(-0.067998544934510151771660243613472261L,
+                          -1.124981646244832127903001026356391711L);
+    assert(abs(rfft(x)[5] - expected) < 32 * real.epsilon);
+}
+
 private void generalCases(T)() @safe
 {
     alias Z = Complex!T;
@@ -361,6 +423,7 @@ private void generalCases(T)() @safe
 {
     generalCases!float();
     generalCases!double();
+    generalCases!real();
     // The last bin of an odd spectrum has a distinct conjugate partner.
     Sample[3] bins = [Sample(0, 7), Sample(0, 0), Sample(0, 1)];
     auto y = irfft(bins[], 5);
@@ -379,7 +442,7 @@ private void generalCases(T)() @safe
 @safe unittest
 {
     import std.meta : AliasSeq;
-    static foreach (T; AliasSeq!(float, double))
+    static foreach (T; AliasSeq!(float, double, real))
     {{
         alias Z = Complex!T;
         foreach (pair; [[33, 64], [34, 96], [47, 96], [51, 128],
@@ -424,7 +487,7 @@ private void generalCases(T)() @safe
 @safe unittest
 {
     import std.meta : AliasSeq;
-    static foreach (T; AliasSeq!(float, double))
+    static foreach (T; AliasSeq!(float, double, real))
     {{
         auto x = new Complex!T[4093];
         x[] = Complex!T(0, 0);
@@ -497,7 +560,7 @@ private void generalCases(T)() @safe
 @safe unittest
 {
     import std.meta : AliasSeq;
-    static foreach (T; AliasSeq!(float, double))
+    static foreach (T; AliasSeq!(float, double, real))
     {{
         foreach (n; [6, 8, 10])
         {
@@ -551,7 +614,7 @@ private void generalCases(T)() @safe
     version (assert)
     {
         import std.meta : AliasSeq;
-        static foreach (T; AliasSeq!(float, double))
+        static foreach (T; AliasSeq!(float, double, real))
         {{
             alias Z = Complex!T;
             enum layout = FftRealPlan!T.requirements(8);
@@ -675,6 +738,7 @@ private void checkLayouts(T)() @safe
 {
     checkLayouts!float();
     checkLayouts!double();
+    checkLayouts!real();
 }
 
 // Keep plan construction and caller allocations outside the measured region.
@@ -733,6 +797,7 @@ private void checkAllocations(T)()
 {
     checkAllocations!float();
     checkAllocations!double();
+    checkAllocations!real();
 }
 
 @system unittest
@@ -786,6 +851,7 @@ private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
     {
         checkOneOff!(float, n)();
         checkOneOff!(double, n)();
+        checkOneOff!(real, n)();
     }
     Sample[1] z = [Sample(1, 0)];
     double[1] x = [1];
@@ -895,10 +961,9 @@ private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
     assert(realPlan.irfft(realPlan.rfft(signal[])) == signal[]);
 }
 
-// The backend supplies unscaled sums. Both inverse paths normalize once.
-@safe pure nothrow @nogc unittest
+private void checkButterfly(T)() @safe pure nothrow @nogc
 {
-    alias Z = Complex!float;
+    alias Z = Complex!T;
     static struct Butterfly
     {
         enum inPlace = true;
@@ -916,15 +981,22 @@ private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
             execute!inverse(x, x);
         }
     }
-    auto plan = FftComplexPlan!(float, Butterfly).tryCreate(2).value;
+    auto plan = FftComplexPlan!(T, Butterfly).tryCreate(2).value;
     Z[2] x = [Z(2, 1), Z(1, 0)];
     auto saved = x;
     assert(plan.hasUnordered && plan.fftUnordered(x));
     assert(plan.ifftUnordered(x) && x == saved);
     assert(plan.tryFftInto(x, x, null) == FftStatus.success);
     assert(plan.tryIfftInto(x, x, null) == FftStatus.success && x == saved);
-    float[2] signal = [1, 3], back;
+    T[2] signal = [1, 3], back;
     Z[2] work;
     assert(plan.tryRfftInto(signal, x, work) == FftStatus.success);
     assert(plan.tryIrfftInto(x, back, work) == FftStatus.success && back == signal);
+}
+
+// The backend supplies unscaled sums. Both inverse paths normalize once.
+@safe pure nothrow @nogc unittest
+{
+    checkButterfly!float();
+    checkButterfly!real();
 }

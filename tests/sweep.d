@@ -10,8 +10,10 @@ import std.stdio : writefln;
 private void check(T)() @safe
 {
     alias Z = Complex!T;
+    static if (is(T == real)) alias Reference = Complex!real;
+    else alias Reference = Sample;
     enum tolerance = 100 * T.epsilon;
-    double worstForward = 0, worstInverse = 0;
+    real worstForward = 0, worstInverse = 0;
     foreach (n; 1 .. 514)
     {
         const r = FftRealPlan!T.requirements(n);
@@ -21,13 +23,13 @@ private void check(T)() @safe
         enforce(c.initialize(ct));
         auto rw = new Z[r.scratchLength], cw = new Z[c.scratchLength];
         auto samples = new T[n], data = new Z[n], bins = new Z[r.bins];
-        auto phase = new Sample[n];
+        auto phase = new Reference[n];
         foreach (i; 0 .. n)
         {
             samples[i] = cast(T) sin(i * 0.39 + 1);
             data[i] = Z(samples[i], cast(T) cos(i * 0.27));
             const angle = 2 * PI * i / n;
-            phase[i] = Sample(cos(angle), -sin(angle));
+            phase[i] = Reference(cos(angle), -sin(angle));
         }
         auto original = data.dup;
         enforce(r.tryRfftInto(rt, samples, bins, rw[0 .. r.forwardScratchLength]) == FftStatus.success);
@@ -35,16 +37,16 @@ private void check(T)() @safe
         foreach (k; 0 .. n)
         {
             // Tabulate one period to avoid trigonometry in the quadratic loop.
-            auto realSum = Sample(0, 0), complexSum = Sample(0, 0);
+            auto realSum = Reference(0, 0), complexSum = Reference(0, 0);
             foreach (j, z; original)
             {
                 const w = phase[(j * k) % n];
                 realSum += w * z.re;
-                complexSum += w * Sample(z.re, z.im);
+                complexSum += w * Reference(z.re, z.im);
             }
-            void verify(Sample expected, Z actual)
+            void verify(Reference expected, Z actual)
             {
-                const error = abs(expected - Sample(actual.re, actual.im)) / n;
+                const error = abs(expected - Reference(actual.re, actual.im)) / n;
                 assert(error < tolerance, format("%s forward n=%s k=%s error/n=%s",
                     T.stringof, n, k, error));
                 worstForward = max(worstForward, error);
@@ -72,4 +74,5 @@ void main() @safe
 {
     check!float();
     check!double();
+    check!real();
 }

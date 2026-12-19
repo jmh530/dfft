@@ -86,8 +86,12 @@ private void check(T, size_t n)() @safe
     static assert(!__traits(compiles, rfft(spaced)));
     static assert(!__traits(compiles, realPlan.rfftInto(spaced, half)));
     const readOnly = x;
-    assert(rfft(readOnly) == bins);
-    assert(rfft(x[0 .. n]) == bins);
+    // The two round trips above may have rounded x. Compare views of the
+    // same current samples exactly, and use a tolerance for the original.
+    const current = rfft(x.lightScope.field);
+    assert(rfft(readOnly) == current);
+    assert(rfft(x[0 .. n]) == current);
+    foreach (i, z; current) assert(abs(z - bins[i]) < 100 * T.epsilon);
 }
 
 private void buffers() @safe @nogc
@@ -126,14 +130,15 @@ private void buffers() @safe @nogc
     foreach (v; data[]) assert(abs(v - Sample(1, 0)) < 1e-12);
 }
 
-private void allocator() @system nothrow @nogc
+private void allocator(T)() @system nothrow @nogc
 {
     import std.experimental.allocator : dispose;
     import std.experimental.allocator.mallocator : Mallocator;
     import std.experimental.allocator.building_blocks.region : InSituRegion;
+    alias Z = Complex!T;
     alias a = Mallocator.instance;
-    auto plan = success(tryPrepareFft!RCArray(FftComplexPlan!double.requirements(8)), 8);
-    auto x = rcslice!double(8);
+    auto plan = success(tryPrepareFft!RCArray(FftComplexPlan!T.requirements(8)), 8);
+    auto x = rcslice!T(8);
     x.lightScope.field[] = 1;
     auto bins = success(tryMakeRfft(a, x), x.length / 2 + 1);
     scope(exit) a.dispose(bins);
@@ -148,8 +153,8 @@ private void allocator() @system nothrow @nogc
     auto back = success(plan.tryMakeIrfft(a, half), x.length);
     scope(exit) a.dispose(back);
     assert(back == x.lightScope.field);
-    auto data = RCArray!Sample(8);
-    foreach (ref v; data[]) v = Sample(1, 0);
+    auto data = RCArray!Z(8);
+    foreach (ref v; data[]) v = Z(1, 0);
     assert(plan.tryFftInto(data, data, null) == FftStatus.success);
     assert(plan.tryIfftInto(data, data, null) == FftStatus.success);
     auto full = success(plan.tryMakeFft(a, data), data.length);
@@ -164,10 +169,11 @@ private void allocator() @system nothrow @nogc
     auto other = success(plan.tryMakeIfft(a, rcSpectrum), data.length);
     scope(exit) a.dispose(other);
     assert(other == data[]);
-    InSituRegion!(5 * Sample.sizeof, Sample.alignof) region;
+    // Leave room for alignment padding, but not for the FFT workspace.
+    InSituRegion!(5 * Z.sizeof + Z.alignof, Z.alignof) region;
     assert(tryMakeRfft(region, x).status == FftStatus.insufficientWorkspace);
-    auto reclaimed = region.allocate(5 * Sample.sizeof);
-    assert(reclaimed.length == 5 * Sample.sizeof);
+    auto reclaimed = region.allocate(5 * Z.sizeof);
+    assert(reclaimed.length == 5 * Z.sizeof);
     region.deallocate(reclaimed);
 }
 
@@ -234,6 +240,9 @@ void main()
     }
     check!(float, 8)();
     check!(double, 7)();
+    check!(real, 7)();
+    check!(real, 8)();
     buffers();
-    allocator();
+    allocator!double();
+    allocator!real();
 }

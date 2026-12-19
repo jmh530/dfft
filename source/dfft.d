@@ -113,9 +113,16 @@ private void checkStatus()(FftStatus status) @safe pure
 /// Double-precision complex sample.
 alias Sample = Complex!double;
 
-private enum scalar(T) = is(T == double) || is(T == float);
+private enum scalar(T) = is(T == float) || is(T == double) || is(T == real);
 
-// Compute one quadrant in double even for float. Set the axes exactly.
+// Use at least double precision for coefficients without narrowing real.
+private template Coefficient(T)
+{
+    static if (is(T == real)) alias Coefficient = real;
+    else alias Coefficient = double;
+}
+
+// Compute one quadrant and set the axes exactly.
 private Complex!T phase(T)(size_t k, size_t n) @safe pure nothrow @nogc
 {
     import std.math : PI, cos, sin;
@@ -125,10 +132,10 @@ private Complex!T phase(T)(size_t k, size_t n) @safe pure nothrow @nogc
     if (4 * k > n)
     {
         // Reflect the second quadrant without rounding an odd half period.
-        const angle = cast(double) PI * (n - 2*k) / n;
+        const angle = cast(Coefficient!T) PI * (n - 2*k) / n;
         return Complex!T(cast(T) -cos(angle), cast(T) -sin(angle));
     }
-    const angle = 2 * cast(double) PI * k / n;
+    const angle = 2 * cast(Coefficient!T) PI * k / n;
     return Complex!T(cast(T) cos(angle), cast(T) -sin(angle));
 }
 
@@ -456,7 +463,7 @@ Initialize tables once and pass them unchanged to each
 execution. Only complex input and output may coincide exactly.
 No call retains a slice.
 Params:
-    T = float or double.
+    T = float, double or real.
 +/
 struct FftComplexSpec(T)
     if (scalar!T)
@@ -642,7 +649,7 @@ A specification stores only sizes. Each operation borrows disjoint slices
 for the duration of the call. Tables, scratch and
 bins count Complex!T elements, while length counts real samples.
 Params:
-    T = float or double.
+    T = float, double or real.
 +/
 struct FftRealSpec(T)
     if (scalar!T)
@@ -774,7 +781,7 @@ struct FftRealSpec(T)
 Select an external complex FFT implementation at compile time.
 
 Params:
-    T = float or double.
+    T = float, double or real.
     Backend = Kernel implementing the dfft_backend.BackendPlan contract.
 Returns:
     A prepared plan type using Backend for N complex samples. Construct
@@ -796,7 +803,7 @@ template FftComplexPlan(T, Backend)
 Select an external complex kernel for real transforms at compile time.
 
 Params:
-    T = float or double.
+    T = float, double or real.
     Backend = Kernel implementing the dfft_backend.BackendPlan contract.
 Returns:
     A prepared plan type for N real samples and N / 2 + 1 complex bins.
@@ -1006,7 +1013,7 @@ private struct ExternalPlan(T, Backend, bool realOnly)
 Reusable native plan for any positive length that fits the required arrays.
 Copies share read-only tables. Each execution borrows disjoint caller buffers.
 Params:
-    T = float or double.
+    T = float, double or real.
 +/
 struct FftComplexPlan(T)
     if (scalar!T)
@@ -1175,7 +1182,7 @@ struct FftComplexPlan(T)
             foreach (j; 0 .. 3) radix.unordered!true(x[j*p .. (j+1)*p]);
 
         import std.math : sqrt;
-        enum sine = cast(T)(sqrt(3.0) / 2);
+        enum sine = cast(T)(sqrt(Coefficient!T(3)) / 2);
         foreach (i, w; turns)
         {
             const a = x[i];
@@ -1475,7 +1482,7 @@ Fixed-length real transforms with caller-owned scratch. Even lengths use
 a half-length complex transform. Odd lengths use a full complex transform.
 Copies share read-only tables. Each call needs disjoint buffers.
 Params:
-    T = float or double.
+    T = float, double or real.
 +/
 struct FftRealPlan(T)
     if (scalar!T)
@@ -1812,7 +1819,7 @@ Params:
         supported copies and expose mutable and const native slices via
         owner[] or a contiguous vector's owner.lightScope.field.
         Never use a borrowing adapter.
-    S = Inferred native FftRealSpec or FftComplexSpec for float or double.
+    S = Inferred native FftRealSpec or FftComplexSpec for float, double or real.
     spec = Transform requirements, including the requested length.
 Returns: A real or complex plan matching spec. The default owner produces
     an FftRealPlan or FftComplexPlan. Custom owners retain the same operations
@@ -1862,7 +1869,7 @@ private size_t totalWorkspace(T)(size_t tables, size_t scratch) @safe pure nothr
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         n = Positive number of complex samples.
     Returns: Combined table and scratch count in Complex!T elements
         for fftInto or ifftInto. A singleton needs zero. Invalid or overflowing
@@ -1877,7 +1884,7 @@ size_t fftWorkspaceLength(T)(size_t n) @safe pure nothrow @nogc
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         n = Original positive real sample count.
     Returns: Combined table and scratch count in Complex!T elements
         for rfftInto. A singleton needs zero. Invalid or overflowing
@@ -1892,7 +1899,7 @@ size_t rfftWorkspaceLength(T)(size_t n) @safe pure nothrow @nogc
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         n = Original positive real sample count.
     Returns: Combined table and scratch count in Complex!T elements
         for irfftInto. A singleton needs zero. Invalid or overflowing
@@ -2053,7 +2060,7 @@ private auto workspace(T)(size_t count) @safe pure nothrow
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N complex samples, preserved unless used as output.
         output = Exactly N unscaled bins, DC first. May equal input exactly.
         W = Inferred mutable complex array type or typeof(null).
@@ -2081,7 +2088,7 @@ FftStatus tryFftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] out
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N complex samples, preserved unless used as output.
         output = Exactly N unscaled bins, DC first. May equal input exactly.
     Returns: `void` for fftInto. tryFftInto returns
@@ -2106,7 +2113,7 @@ FftStatus tryFftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N complex samples, preserved unless used as output.
@@ -2148,7 +2155,7 @@ FftStatus tryFftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N complex samples, preserved unless used as output.
@@ -2178,7 +2185,7 @@ FftStatus tryFftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N complex samples, preserved.
@@ -2202,7 +2209,7 @@ FftResult!(Complex!T[]) tryFft(T, P)(ref const P plan, scope const(Complex!T)[] 
 
 /++ Params:
         P = Prepared complex plan type.
-        T = float or double.
+        T = float, double or real.
         N = Positive transform length inferred from the input.
         plan = Reusable plan for exactly N samples.
         input = Preserved N complex samples.
@@ -2230,7 +2237,7 @@ FftResult!(Complex!T[N]) tryFft(T, P, size_t N)(ref const P plan, scope auto ref
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N complex samples, preserved. N must be positive.
     Returns: New GC array containing N unscaled bins, DC first.
         tryFft returns the same result in an FftResult, or a failure status
@@ -2255,7 +2262,7 @@ FftResult!(Complex!T[]) tryFft(T)(scope const(Complex!T)[] input) @safe pure not
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         N = Positive sample count inferred from the array.
         input = N complex samples, preserved.
     Returns: A static array of N unscaled complex bins, DC first.
@@ -2283,7 +2290,7 @@ FftResult!(Complex!T[N]) tryFft(T, size_t N)(scope auto ref const(Complex!T)[N] 
 
 /++ Params:
         A = Phobos-compatible allocator type.
-        T = float or double.
+        T = float, double or real.
         allocator = Supplies the result and temporary storage. Dispose the
             returned array with this allocator before it goes out of scope.
         input = N complex samples, preserved.
@@ -2314,7 +2321,7 @@ FftResult!(Complex!T[]) tryMakeFft(A, T)(ref A allocator, scope const(Complex!T)
         P = Prepared complex plan type.
         plan = Reusable plan for the original sample count.
         A = Phobos-compatible allocator type.
-        T = float or double.
+        T = float, double or real.
         allocator = Supplies the result and temporary storage. Dispose the
             returned array with this allocator before it goes out of scope.
         input = N complex samples, preserved.
@@ -2349,7 +2356,7 @@ FftResult!(Complex!T[]) tryMakeFft(P, A, T)(ref const P plan, ref A allocator,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N bins in natural order, preserved unless used as output.
         output = Exactly N normalized complex samples. May equal input exactly.
         W = Inferred mutable complex array type or typeof(null).
@@ -2377,7 +2384,7 @@ FftStatus tryIfftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] ou
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N bins in natural order, preserved unless used as output.
         output = Exactly N normalized complex samples. May equal input exactly.
     Returns: `void` for ifftInto. tryIfftInto returns
@@ -2402,7 +2409,7 @@ FftStatus tryIfftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] outpu
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N bins in natural order, preserved unless used as output.
@@ -2432,7 +2439,7 @@ FftStatus tryIfftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N bins in natural order, preserved unless used as output.
@@ -2462,7 +2469,7 @@ FftStatus tryIfftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N bins in natural order, preserved.
@@ -2486,7 +2493,7 @@ FftResult!(Complex!T[]) tryIfft(T, P)(ref const P plan, scope const(Complex!T)[]
 
 /++ Params:
         P = Prepared complex plan type.
-        T = float or double.
+        T = float, double or real.
         N = Positive transform length inferred from the input.
         plan = Reusable plan for exactly N samples.
         input = Preserved N complex bins.
@@ -2514,7 +2521,7 @@ FftResult!(Complex!T[N]) tryIfft(T, P, size_t N)(ref const P plan, scope auto re
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N bins in natural order, preserved. N must be positive.
     Returns: New GC array containing N normalized complex samples.
         tryIfft returns the same result in an FftResult, or a failure status
@@ -2539,7 +2546,7 @@ FftResult!(Complex!T[]) tryIfft(T)(scope const(Complex!T)[] input) @safe pure no
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         N = Positive bin count inferred from the array.
         input = N complex bins in natural order, preserved.
     Returns: A static array of N normalized complex samples.
@@ -2567,7 +2574,7 @@ FftResult!(Complex!T[N]) tryIfft(T, size_t N)(scope auto ref const(Complex!T)[N]
 
 /++ Params:
         A = Phobos-compatible allocator type.
-        T = float or double.
+        T = float, double or real.
         allocator = Supplies the result and temporary storage. Dispose the
             returned array with this allocator before it goes out of scope.
         input = N natural-order bins, preserved.
@@ -2598,7 +2605,7 @@ FftResult!(Complex!T[]) tryMakeIfft(A, T)(ref A allocator, scope const(Complex!T
         P = Prepared complex plan type.
         plan = Reusable plan for the original sample count.
         A = Phobos-compatible allocator type.
-        T = float or double.
+        T = float, double or real.
         allocator = Supplies the result and temporary storage. Dispose the
             returned array with this allocator before it goes out of scope.
         input = N natural-order bins, preserved.
@@ -2633,7 +2640,7 @@ FftResult!(Complex!T[]) tryMakeIfft(P, A, T)(ref const P plan, ref A allocator,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N real samples, preserved.
         output = Exactly N / 2 + 1 unscaled complex bins. Disjoint from input.
         W = Inferred mutable complex array type or typeof(null).
@@ -2683,7 +2690,7 @@ FftStatus tryRfftInto(T, W)(scope const(T)[] input, scope Complex!T[] output,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N real samples, preserved.
         output = Exactly N / 2 + 1 unscaled complex bins. Disjoint from input.
     Returns: `void` for rfftInto. tryRfftInto returns
@@ -2708,7 +2715,7 @@ FftStatus tryRfftInto(T)(scope const(T)[] input, scope Complex!T[] output) @safe
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N real samples, preserved.
@@ -2770,7 +2777,7 @@ FftStatus tryRfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N real samples, preserved.
@@ -2799,7 +2806,7 @@ FftStatus tryRfftInto(P, T)(ref const P plan, scope const(T)[] input,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N real samples, preserved.
@@ -2823,7 +2830,7 @@ FftResult!(Complex!T[]) tryRfft(P, T)(ref const P plan, scope const(T)[] input)
 
 /++ Params:
         P = Prepared real or complex plan type.
-        T = float or double.
+        T = float, double or real.
         N = Positive transform length inferred from the input.
         plan = Reusable plan for exactly N samples.
         input = Preserved N real samples.
@@ -2851,7 +2858,7 @@ FftResult!(Complex!T[N / 2 + 1]) tryRfft(P, T, size_t N)(ref const P plan, scope
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N real samples, preserved. N must be positive.
     Returns: New GC array containing N / 2 + 1 unscaled bins.
         tryRfft returns the same result in an FftResult, or a failure status
@@ -2887,7 +2894,7 @@ FftResult!(Complex!T[]) tryRfft(T)(scope const(T)[] input) @safe pure nothrow
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         N = Positive sample count inferred from the array.
         input = N real samples, preserved.
     Returns: A static array of N / 2 + 1 unscaled complex bins, DC first.
@@ -2924,7 +2931,7 @@ FftResult!(Complex!T[N / 2 + 1]) tryRfft(T, size_t N)(scope auto ref const(T)[N]
 
 /++ Params:
         A = Phobos-compatible allocator type.
-        T = float or double.
+        T = float, double or real.
         allocator = Supplies both output and temporary storage. Keep it alive
             until the returned array has been disposed with the same allocator.
         input = Preserved N real samples.
@@ -2966,7 +2973,7 @@ FftResult!(Complex!T[]) tryMakeRfft(A, T)(ref A allocator, scope const(T)[] inpu
         P = Prepared real or complex plan type.
         plan = Reusable plan for the original sample count.
         A = Phobos-compatible allocator type.
-        T = float or double.
+        T = float, double or real.
         allocator = Supplies both output and temporary storage. Keep it alive
             until the returned array has been disposed with the same allocator.
         input = Preserved N real samples.
@@ -3001,7 +3008,7 @@ FftResult!(Complex!T[]) tryMakeRfft(P, A, T)(ref const P plan, ref A allocator,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N / 2 + 1 nonnegative bins, preserved.
         output = Exactly N normalized real samples. Disjoint from input.
         W = Inferred mutable complex array type or typeof(null).
@@ -3041,7 +3048,7 @@ FftStatus tryIrfftInto(T, W)(scope const(Complex!T)[] input, scope T[] output,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N / 2 + 1 nonnegative bins, preserved.
         output = Exactly N normalized real samples. Disjoint from input.
     Returns: `void` for irfftInto. tryIrfftInto returns
@@ -3066,7 +3073,7 @@ FftStatus tryIrfftInto(T)(scope const(Complex!T)[] input, scope T[] output) @saf
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N / 2 + 1 nonnegative bins, preserved.
@@ -3115,7 +3122,7 @@ FftStatus tryIrfftInto(P, T, W)(ref const P plan, scope const(Complex!T)[] input
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N / 2 + 1 nonnegative bins, preserved.
@@ -3144,7 +3151,7 @@ FftStatus tryIrfftInto(P, T)(ref const P plan, scope const(Complex!T)[] input,
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         P = Prepared real or complex plan type.
         plan = Plan for N samples. Its coefficients are reused.
         input = N / 2 + 1 nonnegative bins, preserved.
@@ -3168,7 +3175,7 @@ FftResult!(T[]) tryIrfft(P, T)(ref const P plan, scope const(Complex!T)[] input)
 
 /++ Params:
         P = Prepared real or complex plan type.
-        T = float or double.
+        T = float, double or real.
         N = Original positive sample count supplied explicitly to resolve parity.
         M = Inferred bin count, exactly N / 2 + 1.
         plan = Reusable plan for exactly N samples.
@@ -3197,7 +3204,7 @@ FftResult!(T[N]) tryIrfft(size_t N, P, T, size_t M)(ref const P plan, scope auto
 }
 
 /++ Params:
-        T = float or double.
+        T = float, double or real.
         input = N / 2 + 1 nonnegative bins, preserved.
         n = Original positive real sample count N.
     Returns: New GC array containing N normalized real samples.
@@ -3225,7 +3232,7 @@ FftResult!(T[]) tryIrfft(T)(scope const(Complex!T)[] input, size_t n) @safe pure
 
 /++ Params:
         N = Original positive real length, supplied explicitly to resolve parity.
-        T = float or double.
+        T = float, double or real.
         M = Inferred number of bins, exactly N / 2 + 1.
         input = Preserved half spectrum. Imaginary DC and even-length Nyquist
             components are ignored.
@@ -3266,7 +3273,7 @@ FftResult!(T[N]) tryIrfft(size_t N, T, size_t M)(scope auto ref const(Complex!T)
 
 /++ Params:
         A = Phobos-compatible allocator type.
-        T = float or double.
+        T = float, double or real.
         allocator = Supplies both output and temporary storage. Keep it alive
             until the returned array has been disposed with the same allocator.
         input = Preserved N / 2 + 1 nonnegative bins.
@@ -3298,7 +3305,7 @@ FftResult!(T[]) tryMakeIrfft(A, T)(ref A allocator, scope const(Complex!T)[] inp
         P = Prepared real or complex plan type.
         plan = Reusable plan for the original sample count.
         A = Phobos-compatible allocator type.
-        T = float or double.
+        T = float, double or real.
         allocator = Supplies both output and temporary storage. Keep it alive
             until the returned array has been disposed with the same allocator.
         input = Preserved N / 2 + 1 nonnegative bins.

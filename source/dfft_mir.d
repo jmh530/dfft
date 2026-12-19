@@ -5,7 +5,7 @@ Import both dfft and dfft_mir. The overloads below accept a contiguous
 one-dimensional Mir slice or RCArray. Destination calls can mix these
 with native arrays. At least one of the input, output or workspace
 buffers must be a Mir buffer to select a Mir overload. All buffers
-use the same underlying precision, float or double.
+use the same underlying precision, float, double or real.
 
 $(H2 Transform calls)
 $(TABLE
@@ -148,7 +148,7 @@ private auto transform(alias execute, O, T, I)(scope const(I)[] input,
 }
 
 /++ Params:
-        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float or double.
+        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float, double or real.
         input = Preserved N samples.
     Returns: `RCArray!(Complex!T)` containing N unscaled bins.
         tryRcFft returns an FftResult with that owner or a failure status
@@ -172,7 +172,7 @@ auto tryRcFft(A)(scope auto ref A input) @safe nothrow @nogc
 }
 
 /++ Params:
-        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float or double.
+        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float, double or real.
         P = Prepared complex plan type.
         plan = Reusable plan for N samples.
         input = Preserved N samples.
@@ -204,7 +204,7 @@ auto tryRcFft(P, A)(ref const P plan, scope auto ref A input)
 }
 
 /++ Params:
-        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float or double.
+        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float, double or real.
         input = Preserved N bins.
     Returns: `RCArray!(Complex!T)` containing N normalized samples.
         tryRcIfft returns an FftResult with that owner or a failure status
@@ -228,7 +228,7 @@ auto tryRcIfft(A)(scope auto ref A input) @safe nothrow @nogc
 }
 
 /++ Params:
-        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float or double.
+        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float, double or real.
         P = Prepared complex plan type.
         plan = Reusable plan for N samples.
         input = Preserved N bins.
@@ -260,7 +260,7 @@ auto tryRcIfft(P, A)(ref const P plan, scope auto ref A input)
 }
 
 /++ Params:
-        A = Native array, RCArray or contiguous Mir vector of T, T float or double.
+        A = Native array, RCArray or contiguous Mir vector of T, T float, double or real.
         input = Preserved N samples.
     Returns: `RCArray!(Complex!T)` containing N / 2 + 1 unscaled bins.
         tryRcRfft returns an FftResult with that owner or a failure status
@@ -296,7 +296,7 @@ version (dfft_mir_test)
 }
 
 /++ Params:
-        A = Native array, RCArray or contiguous Mir vector of T, T float or double.
+        A = Native array, RCArray or contiguous Mir vector of T, T float, double or real.
         P = Prepared real or complex plan type.
         plan = Reusable plan for N samples.
         input = Preserved N samples.
@@ -329,7 +329,7 @@ auto tryRcRfft(P, A)(ref const P plan, scope auto ref A input)
 }
 
 /++ Params:
-        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float or double.
+        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float, double or real.
         input = Preserved N / 2 + 1 bins.
         n = Original positive sample count N.
     Returns: `RCArray!T` containing N normalized samples.
@@ -354,7 +354,7 @@ auto tryRcIrfft(A)(scope auto ref A input, size_t n) @safe nothrow @nogc
 }
 
 /++ Params:
-        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float or double.
+        A = Native array, RCArray or contiguous Mir vector of Complex!T, T float, double or real.
         P = Prepared real or complex plan type.
         plan = Reusable plan for N samples.
         input = Preserved N / 2 + 1 bins.
@@ -457,7 +457,7 @@ private template Operations(alias operation, alias tryOperation, alias allocate,
     else
     {
         /++ Params:
-                A = Contiguous Mir vector or RCArray of float, double or complex values.
+                A = Contiguous Mir vector or RCArray of float, double, real or their complex counterparts.
                 input = N samples or complex bins, preserved. N must be positive.
             Returns: GC array of N elements, or N / 2 + 1 complex bins for rfft.
                 The try variant returns FftResult with this array or a failure status and null.
