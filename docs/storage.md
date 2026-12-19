@@ -1,6 +1,105 @@
 # Supplying your own FFT storage
 
-[Back to dfft](../README.md)
+[Back to dfft](../README.md) · [Result types](#choose-the-result-and-workspace) · [Storage requirements](#query-storage-requirements) · [Allocation options](#choose-how-to-allocate)
+
+## Reuse buffers across frames
+
+If you process many signals of the same length, create a plan once. It stores the coefficients used by the FFT. Allocate the output and a temporary buffer (scratch) once too. The loop below transforms three signals without allocating again.
+
+Use `FftRealPlan!double` for real samples or `FftComplexPlan!double` for complex samples. Substitute `float` or `real` to match your sample type. The plan chooses an algorithm for the length you give it.
+
+```d
+import dfft;
+import std.math : abs;
+
+int main() @safe
+{
+    enum n = 22;
+    auto plan = FftRealPlan!double(n);
+    auto bins = new Sample[plan.bins];
+    auto scratch = new Sample[plan.scratchLength];
+    double[n] x;
+    foreach (j; 0 .. 3)
+    {
+        x[] = 0;
+        x[j] = 1;
+        plan.rfftInto(x, bins, scratch);
+        plan.irfftInto(bins, x, scratch);
+        assert(abs(x[j] - 1) < 1e-12);
+    }
+    return 0;
+}
+```
+
+For a forward-only loop, use `plan.forwardScratchLength`. The [workspace table](usage.md#workspace-sizes) lists the counts for each transform. A double-precision plan with `scratchLength == 4` needs four `Sample` values.
+
+### Use a complex plan for real data
+
+A [complex plan](../examples/general.d) can also reuse its full-length coefficients for real data. Use `plan.realBins` and `plan.realScratchLength` for both real operations on this plan. Its `plan.bins` always equals the full complex length.
+
+For eight real samples, a real plan needs zero scratch elements for the forward transform and four for the inverse. A complex plan needs eight for either real transform, even though its complex transforms need zero.
+
+```d
+import dfft;
+import std.math : abs;
+
+int main() @safe
+{
+    auto plan = FftComplexPlan!double(8);
+    double[8] x = [1, 2, 3, 4, 5, 6, 7, 8];
+    auto bins = new Sample[plan.realBins];
+    auto work = new Sample[plan.realScratchLength];
+    plan.rfftInto(x, bins, work);
+    double[8] back;
+    plan.irfftInto(bins, back, work);
+    foreach (i, v; back) assert(abs(v - x[i]) < 1e-12);
+    return 0;
+}
+```
+
+### Powers of two
+
+For power-of-two lengths, native complex transforms and packed real forward transforms need zero scratch. A packed real inverse needs `n / 2` complex elements. Here `null` supplies zero scratch and the inverse runs in place.
+
+```d
+import dfft;
+
+int main() @safe
+{
+    auto plan = FftComplexPlan!double(1024);
+    Sample[1024] a, b;
+    a[] = Sample(1, 0);
+    plan.fftInto(a, b, null); // preserves a
+    plan.ifftInto(b, b, null); // in place
+    assert(a == b);
+    return 0;
+}
+```
+
+Copies of GC plans share read-only coefficients. Custom plans follow the table owner's copy and move semantics. Use separate mutable buffers per concurrent call and share an [immutable plan](../examples/shared.d). No call retains sample storage.
+
+## Choose the result and workspace
+
+| Operation | One-off | With a plan |
+| --- | --- | --- |
+| Fixed result for `double[8] x` | `rfft(x)` | `plan.rfft(x)` |
+| New GC result for a slice | `rfft(x[])` | `plan.rfft(x[])` |
+| Phobos allocator | `makeRfft(allocator, x)` | `plan.makeRfft(allocator, x)` |
+| Optional Mir `RCArray` result | `rcRfft(x)` | `plan.rcRfft(x)` |
+| Existing destination | `rfftInto(x, bins)` | `plan.rfftInto(x, bins)` |
+| All temporary storage supplied | `rfftInto(x, bins, work)` | `plan.rfftInto(x, bins, scratch)` |
+
+The same forms exist for `fft`, `ifft` and `irfft`. For an allocating real inverse, use `irfft(bins, n)` or `plan.irfft(bins)`. The plan knows the original length. For `irfftInto`, the output length specifies the sample count.
+
+With `double[8] x`, both `rfft(x)` and `plan.rfft(x)` return `Sample[5]`. A dynamic array or a slice of a fixed array produces `Sample[]`. If `x` is already dynamic, just pass `x`. The complex transforms `fft` and `ifft` follow the same rule and keep the input length.
+
+For five fixed bins, `irfft!8(bins)` and `plan.irfft!8(bins)` return `double[8]`. Omit the template argument on a plan to get a dynamic result, even with fixed bins. The plan checks the requested length at runtime and throws on a mismatch, including when two lengths have the same bin count.
+
+Fixed results use local storage for up to 32 KiB of temporary workspace and the GC above that limit. One-off calls count tables and scratch together. Prepared calls count only scratch. The limit excludes input and result arrays. Native `try` transforms with explicit workspace guarantee `nothrow @nogc` execution.
+
+The [fixed array and Mallocator example](../examples/results.d) shows both round trips. `makeFft`, `makeIfft`, `makeRfft` and `makeIrfft` request the result first, then one temporary buffer if needed. A plan already owns its tables, so it only needs temporary storage for scratch. Each call releases temporary storage before returning. Dispose the result with the same allocator. Invalid dimensions or short allocations throw `FftException`.
+
+See [error handling](errors.md) for status-returning calls and [Mir integration](mir.md) for reference-counted results.
 
 ## Query storage requirements
 

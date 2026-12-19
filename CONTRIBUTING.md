@@ -1,0 +1,41 @@
+# Contributing to dfft
+
+[Back to dfft](README.md)
+
+## Local investigations
+
+Keep investigation files outside the dfft repository. Use a sibling folder such as `../dfft-investigations/` for research notes, exploratory scripts, benchmark results and third-party comparisons.
+
+When an investigation uncovers a bug, add a focused regression test in `tests/` alongside the fix. Document any change in how people use the library. The build and tests must work without the investigations folder.
+
+## Run the regression suite
+
+Run `dub build` and `dub test` for a quick check of the native package.
+
+From the repository root, pass one or more compiler names or quoted executable paths to the [test runner](tests/run.d). For example, with both compilers on PATH run
+
+```sh
+dmd -run tests/run.d dmd ldc2
+```
+
+Run the optional Mir suite separately with the two source directories followed by one or more compilers. It checks contiguous buffers, reference-counted results and the Mir Ddoc example with DIP1000.
+
+```sh
+dmd -run tests/run.d --mir ../mir-algorithm/source ../mir-core/source dmd ldc2
+```
+
+The suite repeats the buffer tests twice. The DIP1008 run exercises throwing calls in `@nogc` code. The optimized run enables inlining and keeps assertions on to check that a successful transform still reports success after a length error is caught.
+
+The native suite runs the unit tests with default settings and with `-preview=dip1000`. It keeps DIP1000 enabled for [allocation and ownership tests](tests/allocation.d), [release-mode buffer checks](tests/checked.d), [fixed-result stack checks](tests/fixed_stack.d), the optimized [direct DFT comparison](tests/sweep.d) and every D program in `examples/`. Both suites stop at the first failure with a nonzero exit status.
+
+The comparison checks every real and complex forward bin and the normalized round trip for lengths 1 through 513 with `float`, `double` and `real`. It reports the largest forward error divided by length and the largest absolute round-trip error. Both must stay below 100 times the scalar type's epsilon for these signals.
+
+The unit tests check that initializing caller-owned tables and reusing plans and specifications leave the current thread's GC allocation count unchanged. This counter excludes C heap allocations. The [allocator example](examples/allocators.d) also exhausts a small region during setup and verifies that a subsequent transform can reuse the space.
+
+## Project origins
+
+Codex generated the standalone implementation under the direction of [John Michael Hall](https://github.com/jmh530). Contributors license their original dfft contributions under [BSD-3-Clause](LICENSE) to the extent they hold copyright in them. The extracted FFT kernel retains the CmdStanD contributors’ copyright notice.
+
+The original CmdStanD bulk ESS commits used Phobos. The double-precision kernel came from the uncommitted `feature/tail-ess` worktree based on `77c4041`. The standalone extraction added natural ordering and inverse scaling.
+
+The source archive includes the library, guides, tests and examples. Local benchmark studies and third-party FFT adapters are outside this distribution.

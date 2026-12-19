@@ -53,7 +53,7 @@ void main() @safe
 
 ## Choose the direction and data type
 
-Import `dfft` for the native API and `std.complex : Complex` when you need to name the complex type explicitly.
+Import `dfft` for the native API and `std.complex : Complex` when you need to name the complex type explicitly. If you also import `std.numeric`, qualify calls such as `dfft.fft(x)`.
 
 For a positive sample count `n`, the real spectrum has `m = n / 2 + 1` bins using integer division.
 
@@ -64,7 +64,7 @@ For a positive sample count `n`, the real spectrum has `m = n / 2 + 1` bins usin
 | Complex signal to spectrum | `fft(z)` | n complex samples | n complex bins |
 | Spectrum to complex signal | `ifft(bins)` | n complex bins | n complex samples |
 
-The forward transform puts the sum of the samples in bin zero. The inverse divides by `n`, so you do not need to rescale the result.
+The forward transform uses exp(−2πijk/n) and puts the sum of the samples in bin zero (DC). The inverse uses the opposite sign and divides by `n`. For a real signal the negative frequencies follow by conjugation. The real inverse ignores the imaginary part of the DC bin.
 
 **Why does `irfft` need the length?** Eight and nine samples both produce five bins. For eight samples the last bin is the Nyquist frequency and its imaginary part is ignored. For nine samples that imaginary part matters. A plan remembers the original length. An `irfftInto` call takes it from the output buffer.
 
@@ -119,7 +119,19 @@ Choose `FftRealPlan!T(n)` for real signals. For even lengths the native real pla
 
 For an in-place complex transform, pass the same buffer twice, as in `plan.fftInto(z, z, scratch)`. With an external complex plan, check `plan.inPlace` first. Keep all other buffers disjoint. Partial overlap is invalid.
 
-Use the [experimental unordered pair](../README.md#experimental-unordered-transforms) when you never look up a particular frequency, for example when multiplying two spectra for convolution. Use the same plan throughout. For a plot or a spectrum you intend to save, use the ordinary transforms.
+### Experimental unordered transforms
+
+For convolution, you can multiply corresponding bins without looking up their frequencies. If `plan.hasUnordered` is true, use `plan.fftUnordered(buffer)` and `plan.ifftUnordered(buffer)` as a pair on the same plan. Both return `false` without writing for unsupported lengths or an incorrect buffer size. Use ordinary transforms for plotting or saving spectra. Never mix unordered and ordinary bins.
+
+## How dfft chooses an algorithm
+
+The native implementation selects an algorithm from the complex transform length. It never pads or crops your input signal. For even real signals, the native real plan and one-off functions first pack pairs of samples into a complex signal of half the length.
+
+| Complex transform length | Algorithm |
+| --- | --- |
+| Power of two | Radix 2 |
+| Other lengths with prime factors drawn from 2, 3, 5 and 7 | Mixed radix |
+| All other lengths | Bluestein's algorithm |
 
 ## Function lookup
 
@@ -148,7 +160,9 @@ Count workspace in complex elements, even for a real signal. A one-off call need
 | `rfftInto` | `rfftWorkspaceLength!T(n)` | `plan.forwardScratchLength` | `plan.realScratchLength` |
 | `irfftInto` | `irfftWorkspaceLength!T(n)` | `plan.scratchLength` | `plan.realScratchLength` |
 
-Omitting the workspace permits allocation. Passing `null` supplies zero elements. For native execution in `nothrow @nogc` code, use the status-returning destination calls with explicit workspace. [External kernels](../README.md#external-backends) can allocate internally.
+One-off workspace queries return `size_t.max` for invalid or overflowing lengths. A single sample needs zero workspace. If you reuse a buffer for both directions, size it for the inverse. See [reusing buffers](storage.md#reuse-buffers-across-frames) for worked examples.
+
+Omitting the workspace permits allocation. Passing `null` supplies zero elements. For native execution in `nothrow @nogc` code, use the status-returning destination calls with explicit workspace. [External kernels](backends.md) can allocate internally.
 
 ## Who owns the coefficients?
 
@@ -162,3 +176,10 @@ Result storage and coefficient storage are independent. For example, a plan with
 | `FftComplexPlan!(T, Kernel)(n)` or `FftRealPlan!(T, Kernel)(n)` | The external kernel manages its own storage | Check `Plan.supports(n)` and handle kernel setup exceptions |
 
 Here `Plan` means the plan type you selected. To obtain a native specification, call `Plan.requirements(n)` and check that `spec.length` is nonzero. A valid plan can require zero table elements. See [supplying your own storage](storage.md) for complete examples.
+
+## Signal and statistics examples
+
+- [One-sided periodogram](../examples/periodogram.d) reuses a forward-only workspace and checks the power in the last bin for both odd and even sample counts.
+- [Histogram smoothing](../examples/smoothing.d) uses zero padding to keep both tails of a linear convolution. It converts probability mass to density and checks the integral.
+
+Run either example from the package root with DMD, for example `dmd -i -Isource -run examples/periodogram.d`.
