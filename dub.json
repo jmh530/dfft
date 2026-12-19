@@ -1,5 +1,7 @@
 {
     "name": "dfft",
+    "authors": ["John Michael Hall (maintainer)"],
+    "copyright": "Copyright (c) 2026, dfft contributors, to the extent they hold copyright in their original contributions. Copyright (c) 2026, CmdStanD contributors.",
     "description": "Real and complex FFTs with reusable plans and allocation-free native execution",
     "license": "BSD-3-Clause",
     "targetType": "library",

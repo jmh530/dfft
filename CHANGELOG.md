@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (unreleased)
+
+This release replaces the separate power-of-two and general plans with two plans. Choose one based on your data. If you process a stream of real signals, create `FftRealPlan!double(n)` once and reuse it for each frame. Use `FftComplexPlan!double(n)` when you also need complex transforms.
+
+**Upgrading from v0.2.0 requires code changes for plan users.** The [migration guide](#migrating-from-v020) covers renamed methods, changes to bin counts and fixed-array results, and error handling.
+
+### Highlights
+
+- Reuse a plan whether you want a new array on each call or prefer to [supply your own buffers](docs/storage.md).
+- Choose between exceptions and [explicit status checks](docs/errors.md). With caller-supplied workspace, native `try` transforms can run in `nothrow @nogc` code.
+- Use [Mir slices and reference-counted results](docs/mir.md) without adding Mir to applications that only use the native API.
+- Select an [external FFT kernel](README.md#external-backends) for either plan. Natural-order transforms are supported. Unordered transforms and the KissFFT and PocketFFT examples remain experimental.
+
+The [usage guide](docs/usage.md) compares the available calls and shows three ways to transform the same signal.
 
 ### Migrating from v0.2.0
 
