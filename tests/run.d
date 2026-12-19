@@ -33,7 +33,10 @@ private int runMir(string[] args)
         if (run(flags ~ ["-run", "tests/mir_results.d"])) return 1;
         auto banner = execute([dc, "--version"]);
         if (banner.status) return 1;
-        auto option = banner.output.canFind("LDC") ? "--d-version=" : "-version=";
+        auto ldc = banner.output.canFind("LDC");
+        auto optimized = ldc ? ["-O2", "-enable-inlining"] : ["-O", "-inline"];
+        if (run(flags ~ optimized ~ ["-run", "tests/mir_buffers.d"])) return 1;
+        auto option = ldc ? "--d-version=" : "-version=";
         if (run(flags ~ [option ~ "dfft_mir_test", "-unittest", "-main", "-run", "source/dfft_mir.d"])) return 1;
         writeln(dc, " passed the Mir buffer, ownership and documentation tests.");
     }

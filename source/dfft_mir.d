@@ -123,6 +123,11 @@ private auto vector(A)(return scope ref A input)
     {
         import mir.ndslice.slice : Contiguous;
         static assert(A.N == 1 && A.kind == Contiguous, "Expected a contiguous vector");
+        // https://github.com/dlang/dmd/issues/24145
+        // Fixed upstream in https://github.com/dlang/dmd/pull/24150
+        // With inlining, DMD can reuse the computed element count
+        // as the constant 1 in the caller's subsequent status comparison.
+        version (DigitalMars) pragma(inline, false);
         return input.lightScope.field;
     }
 }
