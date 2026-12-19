@@ -1,3 +1,8 @@
 .dub/
 build/
 dub.selections.json
+
+# Keep local studies in ../dfft-investigations/.
+/investigations/
+/benchmarks/
+/notes/

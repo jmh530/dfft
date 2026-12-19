@@ -4,5 +4,7 @@
 /.gitattributes export-ignore
 /.github export-ignore
 /.gitignore export-ignore
+/AGENTS.md export-ignore
+/investigations export-ignore
 /benchmarks export-ignore
 /notes export-ignore

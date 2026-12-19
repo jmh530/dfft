@@ -1,8 +1,0 @@
-Extract the double-precision radix-2 FFT from CmdStanD
-
-Reuse the transform developed for posterior autocovariances. Expose
-in-place forward and inverse transforms in natural order and normalize
-the inverse. Check the results against a direct DFT and the shifted
-unit impulse from dlang/phobos#11190.
-
-AI-Assisted-By: Codex (GPT-6.3 Astra Medium)

@@ -187,7 +187,7 @@ If `plan.hasUnordered` is true, use `plan.fftUnordered(buffer)` and `plan.ifftUn
 
 ## External backends
 
-Both plan types support external FFT implementations that return bins in natural frequency order. Your application supplies the kernel and links any libraries it uses. The optional unordered operations and the KissFFT and PocketFFT examples remain experimental. Those examples live in the repository's benchmark directory and are excluded from the source archive.
+Both plan types support external FFT implementations that return bins in natural frequency order. Your application supplies the kernel and links any libraries it uses. The optional unordered operations remain experimental.
 
 Select a complex kernel with the second template argument of either plan. The [runnable example](examples/backend.d) implements a small direct DFT and compares it with the native FFT. With its `Direct` kernel, `FftComplexPlan!(double, Direct)(8)` and `FftRealPlan!(double, Direct)(8)` support the same prepared calls as native plans. Multiple kernel types can coexist. One-off transforms and plans without a backend argument always use the native algorithms.
 
@@ -202,7 +202,7 @@ The real adapter uses a full-length complex transform and returns the same half 
 
 ### Implement a kernel
 
-Choose a kernel that supports the plan's scalar type. For `real`, verify that the external library's precision, storage size and alignment match the D type before passing buffers across a language boundary. The KissFFT and PocketFFT examples do not provide `real` kernels.
+Choose a kernel that supports the plan's scalar type. For `real`, verify that the external library's precision, storage size and alignment match the D type before passing buffers across a language boundary.
 
 Provide a type with the following members for `Z = Complex!T`.
 
@@ -256,10 +256,16 @@ The comparison checks every real and complex forward bin and the normalized roun
 
 The unit tests check that initializing caller-owned tables and reusing plans and specifications leave the current thread's GC allocation count unchanged. This counter excludes C heap allocations. The [allocator example](examples/allocators.d) also exhausts a small region during setup and verifies that a subsequent transform can reuse the space.
 
+## Local investigations
+
+Keep investigation files outside the dfft repository. Use a sibling folder such as `../dfft-investigations/` for research notes, exploratory scripts, benchmark results and third-party comparisons.
+
+When an investigation uncovers a bug, add a focused regression test in `tests/` alongside the fix. Document any change in how people use the library. The build and tests must work without the investigations folder.
+
 ## Status and provenance
 
 Codex generated the standalone implementation under the direction of [John Michael Hall](https://github.com/jmh530). Contributors license their original dfft contributions under [BSD-3-Clause](LICENSE) to the extent they hold copyright in them. The extracted FFT kernel retains the CmdStanD contributors’ copyright notice.
 
 The original CmdStanD bulk ESS commits used Phobos. The double-precision kernel came from the uncommitted `feature/tail-ess` worktree based on `77c4041`. The standalone extraction added natural ordering and inverse scaling.
 
-The native source archive includes the library, guides, tests and examples. In a full repository checkout, `notes/decisions.md` links to the design history, benchmark studies and external experiments.
+The source archive includes the library, guides, tests and examples. Local benchmark studies and third-party FFT adapters are outside this distribution.
