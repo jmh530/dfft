@@ -12,7 +12,7 @@ This release replaces the separate power-of-two and general plans with two plans
 - Reuse a plan whether you want a new array on each call or prefer to [supply your own buffers](docs/storage.md).
 - Choose between exceptions and [explicit status checks](docs/errors.md). With caller-supplied workspace, native `try` transforms can run in `nothrow @nogc` code.
 - Use [Mir slices and reference-counted results](docs/mir.md) without adding Mir to applications that only use the native API.
-- Select an [external FFT kernel](README.md#external-backends) for either plan. Natural-order transforms are supported. Unordered transforms remain experimental.
+- Select an [external FFT kernel](docs/backends.md) for either plan. Natural-order transforms are supported. Unordered transforms remain experimental.
 
 The [usage guide](docs/usage.md) compares the available calls and shows three ways to transform the same signal.
 
@@ -53,7 +53,7 @@ See [error handling and result ownership](docs/errors.md) for examples.
 
 ### New APIs
 
-- Both `FftComplexPlan!(T, Backend)` and `FftRealPlan!(T, Backend)` support the [external complex kernel interface](README.md#external-backends) for prepared transforms in natural order. Check `Plan.inPlace` before overwriting complex input. The real adapter uses full-length complex transforms. The experimental KissFFT and PocketFFT adapters used for testing are separate from this release.
+- Both `FftComplexPlan!(T, Backend)` and `FftRealPlan!(T, Backend)` support the [external complex kernel interface](docs/backends.md) for prepared transforms in natural order. Check `Plan.inPlace` before overwriting complex input. The real adapter uses full-length complex transforms. The experimental KissFFT and PocketFFT adapters used for testing are separate from this release.
 - Use `FftRealPlan!T.tryCreate(n)` or `FftComplexPlan!T.tryCreate(n)` for plan construction and `tryFft`, `tryIfft`, `tryRfft` or `tryIrfft` for array results. Each returns an `FftResult`. Check `result.status == FftStatus.success` before using `result.value`.
 - Reuse initialized coefficients with prepared allocating transforms. Fixed-array inputs follow the same rules as one-off calls. Use `plan.irfft!N(bins)` for a fixed real result or `plan.irfft(bins)` for a dynamic array.
 - Use `prepareFft!Owner(spec)` or `tryPrepareFft!Owner(spec)` to choose coefficient storage. All native prepared plans expose `spec` and `forwardScratchLength`. The throwing form reports invalid specifications or short storage with `FftException`. Both forms propagate owner exceptions.
