@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-19)
 
 This release replaces the separate power-of-two and general plans with two plans. Choose one based on your data. If you process a stream of real signals, create `FftRealPlan!double(n)` once and reuse it for each frame. Use `FftComplexPlan!double(n)` when you also need complex transforms.
 
