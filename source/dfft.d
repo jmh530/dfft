@@ -1,6 +1,15 @@
 /++
 One-dimensional Fourier transforms for real and complex signals.
 
+Use `rfft` and `irfft` for real signals, or `fft` and `ifft` for complex
+signals. For repeated calls, create an `FftRealPlan` or `FftComplexPlan`.
+A bin is a complex frequency component. Bin zero (DC) is the sum of the
+samples. Inverse transforms divide by the sample count.
+
+Functions ending in `Into` write to your buffer. A `try` call reports
+validation failures through `FftStatus` or `FftResult`. Check the status
+before reading the output.
+
 Prepared transforms infer execution attributes from the selected plan.
 With external kernels, backend exceptions propagate even through try calls.
 Only dfft validation failures are guaranteed to leave destinations unchanged.
@@ -58,12 +67,15 @@ Params:
     /// Output on success. On failure this is R.init, including null for native slices.
     R value;
 
-    /++ Returns: A copy of the output of type R for copyable results. The
-            safety of this operation depends on R's copy operation. For a
-            move-only plan this transfers ownership and resets the status
-            to FftStatus.uninitialized.
-        Throws: FftException with this result's status if the operation failed.
-            Exceptions from copying the result propagate.
+    /++
+    Return the result or throw if the operation failed.
+
+    Returns: A copy of the output of type R for copyable results. The
+        safety of this operation depends on R's copy operation. For a
+        move-only plan this transfers ownership and resets the status
+        to FftStatus.uninitialized.
+    Throws: FftException with this result's status if the operation failed.
+        Exceptions from copying the result propagate.
     +/
     R orThrow()
     {
@@ -461,6 +473,7 @@ Storage for a native complex FFT, obtained from FftComplexPlan.requirements.
 Counts are in Complex!T elements. A specification stores only sizes.
 Initialize tables once and pass them unchanged to each
 execution. Only complex input and output may coincide exactly.
+In the signatures below, `Z` means `Complex!T`.
 No call retains a slice.
 Params:
     T = float, double or real.
@@ -504,12 +517,16 @@ struct FftComplexSpec(T)
     /// Returns: Scratch for the full-length real operations on FftComplexPlan.
     @property size_t realScratchLength() const @safe pure nothrow @nogc { return n + work; }
 
-    /++ Params:
-            tables = At least tableLength writable elements for a supported length.
-                The prefix is overwritten without reading its initial contents.
-        Returns: True on success. An invalid specification or short buffer
-            returns false without writing. Keep the initialized prefix unchanged
-            until the last use.
+    /++
+    Fill the coefficient tables for this specification before the first
+    transform.
+
+    Params:
+        tables = At least tableLength writable elements for a supported length.
+            The prefix is overwritten without reading its initial contents.
+    Returns: True on success. An invalid specification or short buffer
+        returns false without writing. Keep the initialized prefix unchanged
+        until the last use.
     +/
     bool initialize(scope Z[] tables) const @safe pure nothrow @nogc
     {
@@ -524,18 +541,24 @@ struct FftComplexSpec(T)
         view.initialize(tables[0 .. tableLength]);
     }
 
-    /++ Params:
-            tables = At least tableLength elements initialized by this specification.
-                Keep separate from input, output and scratch.
-            input = Exactly length complex samples.
-            output = Exactly length unscaled complex bins, DC first.
-                May equal input exactly for in-place execution.
-            scratch = Disjoint buffer of at least scratchLength complex
-                elements. Pass null for zero available elements.
-        Returns: `void` for fftInto. tryFftInto returns
-            `FftStatus.success` or a failure code without modifying the destination.
-            Uses caller-provided storage.
-        Throws: fftInto throws `FftException` on validation failure.
+    /++
+    Write the complex spectrum into an existing buffer.
+
+    Use the tables initialized by this specification. Supply the temporary
+    storage explicitly.
+
+    Params:
+        tables = At least tableLength elements initialized by this specification.
+            Keep separate from input, output and scratch.
+        input = Exactly length complex samples.
+        output = Exactly length unscaled complex bins, DC first.
+            May equal input exactly for in-place execution.
+        scratch = Disjoint buffer of at least scratchLength complex
+            elements. Pass null for zero available elements.
+    Returns: `fftInto` returns `void`. `tryFftInto` returns `FftStatus.success`
+        after writing the output. On validation failure it returns a failure
+        code and leaves the destination unchanged.
+    Throws: `fftInto` throws `FftException` on validation failure.
     +/
     void fftInto(scope const(Z)[] tables, scope const(Z)[] input,
         scope Z[] output, scope Z[] scratch) const @safe pure
@@ -550,18 +573,24 @@ struct FftComplexSpec(T)
         return withTables!(dfft.tryFftInto, FftComplexPlan!T)(this, tables, input, output, scratch);
     }
 
-    /++ Params:
-            tables = At least tableLength elements initialized by this specification.
-                Keep separate from input, output and scratch.
-            input = Exactly length complex bins in natural order.
-            output = Exactly length normalized complex samples.
-                May equal input exactly for in-place execution.
-            scratch = Disjoint buffer of at least scratchLength complex
-                elements. Pass null for zero available elements.
-        Returns: `void` for ifftInto. tryIfftInto returns
-            `FftStatus.success` or a failure code without modifying the destination.
-            Uses caller-provided storage.
-        Throws: ifftInto throws `FftException` on validation failure.
+    /++
+    Write the complex signal into an existing buffer.
+
+    Use the tables initialized by this specification. Supply the temporary
+    storage explicitly.
+
+    Params:
+        tables = At least tableLength elements initialized by this specification.
+            Keep separate from input, output and scratch.
+        input = Exactly length complex bins in natural order.
+        output = Exactly length normalized complex samples.
+            May equal input exactly for in-place execution.
+        scratch = Disjoint buffer of at least scratchLength complex
+            elements. Pass null for zero available elements.
+    Returns: `ifftInto` returns `void`. `tryIfftInto` returns `FftStatus.success`
+        after writing the output. On validation failure it returns a failure
+        code and leaves the destination unchanged.
+    Throws: `ifftInto` throws `FftException` on validation failure.
     +/
     void ifftInto(scope const(Z)[] tables, scope const(Z)[] input,
         scope Z[] output, scope Z[] scratch) const @safe pure
@@ -576,18 +605,24 @@ struct FftComplexSpec(T)
         return withTables!(dfft.tryIfftInto, FftComplexPlan!T)(this, tables, input, output, scratch);
     }
 
-    /++ Params:
-            tables = At least tableLength elements initialized by this specification.
-                Keep separate from input, output and scratch.
-            input = Exactly length real samples.
-            output = Exactly realBins unscaled complex bins, DC first.
-                Must be disjoint from input.
-            scratch = Disjoint buffer of at least realScratchLength complex
-                elements. Pass null for zero available elements.
-        Returns: `void` for rfftInto. tryRfftInto returns
-            `FftStatus.success` or a failure code without modifying the destination.
-            Uses caller-provided storage.
-        Throws: rfftInto throws `FftException` on validation failure.
+    /++
+    Write the half spectrum of a real signal into an existing buffer.
+
+    Use the tables initialized by this specification. Supply the temporary
+    storage explicitly.
+
+    Params:
+        tables = At least tableLength elements initialized by this specification.
+            Keep separate from input, output and scratch.
+        input = Exactly length real samples.
+        output = Exactly realBins unscaled complex bins, DC first.
+            Must be disjoint from input.
+        scratch = Disjoint buffer of at least realScratchLength complex
+            elements. Pass null for zero available elements.
+    Returns: `rfftInto` returns `void`. `tryRfftInto` returns `FftStatus.success`
+        after writing the output. On validation failure it returns a failure
+        code and leaves the destination unchanged.
+    Throws: `rfftInto` throws `FftException` on validation failure.
     +/
     void rfftInto(scope const(Z)[] tables, scope const(T)[] input,
         scope Z[] output, scope Z[] scratch) const @safe pure
@@ -602,19 +637,26 @@ struct FftComplexSpec(T)
         return withTables!(dfft.tryRfftInto, FftComplexPlan!T)(this, tables, input, output, scratch);
     }
 
-    /++ Params:
-            tables = At least tableLength elements initialized by this specification.
-                Keep separate from input, output and scratch.
-            input = Exactly realBins complex bins. Imaginary DC and even-length
-                Nyquist components are ignored.
-            output = Exactly length normalized real samples.
-                Must be disjoint from input.
-            scratch = Disjoint buffer of at least realScratchLength complex
-                elements. Pass null for zero available elements.
-        Returns: `void` for irfftInto. tryIrfftInto returns
-            `FftStatus.success` or a failure code without modifying the destination.
-            Uses caller-provided storage.
-        Throws: irfftInto throws `FftException` on validation failure.
+    /++
+    Reconstruct real samples in an existing buffer from the half spectrum.
+
+    Use the tables initialized by this specification. Supply the temporary
+    storage explicitly. The output length must match the specification's
+    sample count.
+
+    Params:
+        tables = At least tableLength elements initialized by this specification.
+            Keep separate from input, output and scratch.
+        input = Exactly realBins complex bins. Imaginary DC and even-length
+            Nyquist components are ignored.
+        output = Exactly length normalized real samples.
+            Must be disjoint from input.
+        scratch = Disjoint buffer of at least realScratchLength complex
+            elements. Pass null for zero available elements.
+    Returns: `irfftInto` returns `void`. `tryIrfftInto` returns `FftStatus.success`
+        after writing the output. On validation failure it returns a failure
+        code and leaves the destination unchanged.
+    Throws: `irfftInto` throws `FftException` on validation failure.
     +/
     void irfftInto(scope const(Z)[] tables, scope const(Z)[] input,
         scope T[] output, scope Z[] scratch) const @safe pure
@@ -647,7 +689,8 @@ struct FftComplexSpec(T)
 Storage for a native real FFT, obtained from FftRealPlan.requirements.
 A specification stores only sizes. Each operation borrows disjoint slices
 for the duration of the call. Tables, scratch and
-bins count Complex!T elements, while length counts real samples.
+bins count `Complex!T` elements, while length counts real samples.
+In the signatures below, `Z` means `Complex!T`.
 Params:
     T = float, double or real.
 +/
@@ -688,12 +731,16 @@ struct FftRealSpec(T)
         return n == 1 ? 0 : inner.realScratchLength;
     }
 
-    /++ Params:
-            tables = At least tableLength writable elements for a supported length.
-                The prefix is overwritten without reading its initial contents.
-        Returns: True on success. An invalid specification or short buffer
-            returns false without writing. Keep the initialized prefix unchanged
-            until the last use.
+    /++
+    Fill the coefficient tables for this specification before the first
+    transform.
+
+    Params:
+        tables = At least tableLength writable elements for a supported length.
+            The prefix is overwritten without reading its initial contents.
+    Returns: True on success. An invalid specification or short buffer
+        returns false without writing. Keep the initialized prefix unchanged
+        until the last use.
     +/
     bool initialize(scope Z[] tables) const @safe pure nothrow @nogc
     {
@@ -709,18 +756,24 @@ struct FftRealSpec(T)
             RealPacking!T.initialize(n, tables[inner.tableLength .. tableLength]);
     }
 
-    /++ Params:
-            tables = At least tableLength elements initialized by this specification.
-                Keep separate from input, output and scratch.
-            input = Exactly length real samples.
-            output = Exactly bins unscaled complex bins, DC first.
-                Must be disjoint from input.
-            scratch = Disjoint buffer of at least forwardScratchLength complex
-                elements. Pass null for zero available elements.
-        Returns: `void` for rfftInto. tryRfftInto returns
-            `FftStatus.success` or a failure code without modifying the destination.
-            Uses caller-provided storage.
-        Throws: rfftInto throws `FftException` on validation failure.
+    /++
+    Write the half spectrum of a real signal into an existing buffer.
+
+    Use the tables initialized by this specification. Supply the temporary
+    storage explicitly.
+
+    Params:
+        tables = At least tableLength elements initialized by this specification.
+            Keep separate from input, output and scratch.
+        input = Exactly length real samples.
+        output = Exactly bins unscaled complex bins, DC first.
+            Must be disjoint from input.
+        scratch = Disjoint buffer of at least forwardScratchLength complex
+            elements. Pass null for zero available elements.
+    Returns: `rfftInto` returns `void`. `tryRfftInto` returns `FftStatus.success`
+        after writing the output. On validation failure it returns a failure
+        code and leaves the destination unchanged.
+    Throws: `rfftInto` throws `FftException` on validation failure.
     +/
     void rfftInto(scope const(Z)[] tables, scope const(T)[] input,
         scope Z[] output, scope Z[] scratch) const @safe pure
@@ -735,19 +788,26 @@ struct FftRealSpec(T)
         return withTables!(dfft.tryRfftInto, FftRealPlan!T)(this, tables, input, output, scratch);
     }
 
-    /++ Params:
-            tables = At least tableLength elements initialized by this specification.
-                Keep separate from input, output and scratch.
-            input = Exactly bins complex bins. Imaginary DC and even-length
-                Nyquist components are ignored.
-            output = Exactly length normalized real samples.
-                Must be disjoint from input.
-            scratch = Disjoint buffer of at least scratchLength complex
-                elements. Pass null for zero available elements.
-        Returns: `void` for irfftInto. tryIrfftInto returns
-            `FftStatus.success` or a failure code without modifying the destination.
-            Uses caller-provided storage.
-        Throws: irfftInto throws `FftException` on validation failure.
+    /++
+    Reconstruct real samples in an existing buffer from the half spectrum.
+
+    Use the tables initialized by this specification. Supply the temporary
+    storage explicitly. The output length must match the specification's
+    sample count.
+
+    Params:
+        tables = At least tableLength elements initialized by this specification.
+            Keep separate from input, output and scratch.
+        input = Exactly bins complex bins. Imaginary DC and even-length
+            Nyquist components are ignored.
+        output = Exactly length normalized real samples.
+            Must be disjoint from input.
+        scratch = Disjoint buffer of at least scratchLength complex
+            elements. Pass null for zero available elements.
+    Returns: `irfftInto` returns `void`. `tryIrfftInto` returns `FftStatus.success`
+        after writing the output. On validation failure it returns a failure
+        code and leaves the destination unchanged.
+    Throws: `irfftInto` throws `FftException` on validation failure.
     +/
     void irfftInto(scope const(Z)[] tables, scope const(Z)[] input,
         scope T[] output, scope Z[] scratch) const @safe pure
@@ -834,20 +894,26 @@ private struct ExternalPlan(T, Backend, bool realOnly)
     private enum buffers = Adapter.inPlace ? 1 : 2;
     private enum maxLength = size_t.max / Z.sizeof / buffers;
 
-    /++ Params:
-            n = Proposed positive sample count.
-        Returns: Whether the backend supports n and its real workspace
-            is representable. Available memory is not checked.
+    /++
+    Check whether a transform length is supported without allocating a plan.
+
+    Params:
+        n = Proposed positive sample count.
+    Returns: Whether the backend supports n and its real workspace
+        is representable. Available memory is not checked.
     +/
     static bool supports(size_t n) @safe pure nothrow @nogc
     {
         return n <= maxLength && Adapter.supports(n);
     }
 
-    /++ Params:
-            n = Supported positive sample count.
-        Returns: A plan owning a backend instance for n samples.
-        Throws: FftException for unsupported lengths. Backend exceptions propagate.
+    /++
+    Create a reusable external transform plan.
+
+    Params:
+        n = Supported positive sample count.
+    Returns: A plan owning a backend instance for n samples.
+    Throws: FftException for unsupported lengths. Backend exceptions propagate.
     +/
     this(size_t n)
     {
@@ -871,11 +937,15 @@ private struct ExternalPlan(T, Backend, bool realOnly)
         status = accepted ? FftStatus.success : FftStatus.unsupportedLength;
     }
 
-    /++ Params:
-            n = Proposed positive sample count.
-        Returns: An FftResult containing the plan on success or a default
-            plan and FftStatus.unsupportedLength for an invalid size.
-        Throws: Exceptions from backend construction propagate.
+    /++
+    Create a plan and report an unsupported length through the result
+    status.
+
+    Params:
+        n = Proposed positive sample count.
+    Returns: An FftResult containing the plan on success or a default
+        plan and FftStatus.unsupportedLength for an invalid size.
+    Throws: Exceptions from backend construction propagate.
     +/
     static FftResult!ExternalPlan tryCreate(size_t n)
     {
@@ -927,12 +997,15 @@ private struct ExternalPlan(T, Backend, bool realOnly)
             return Adapter.hasUnordered && length != 0;
         }
 
-        /++ Params:
-                buffer = Exactly length complex samples replaced by unscaled
-                    bins in backend-specific order.
-            Returns: True on success, false without writing for unsupported
-                plans or incorrect lengths.
-            Throws: Backend exceptions propagate.
+        /++
+        Transform complex samples in place, keeping the kernel's bin order.
+
+        Params:
+            buffer = Exactly length complex samples replaced by unscaled
+                bins in backend-specific order.
+        Returns: True on success, false without writing for unsupported
+            plans or incorrect lengths.
+        Throws: Backend exceptions propagate.
         +/
         bool fftUnordered(scope Z[] buffer) const
         {
@@ -941,12 +1014,16 @@ private struct ExternalPlan(T, Backend, bool realOnly)
             return true;
         }
 
-        /++ Params:
-                buffer = Exactly length bins from fftUnordered replaced by
-                    normalized samples in natural order.
-            Returns: True on success, false without writing for unsupported
-                plans or incorrect lengths.
-            Throws: Backend exceptions propagate.
+        /++
+        Invert the spectrum produced by `fftUnordered` and normalize the
+        samples.
+
+        Params:
+            buffer = Exactly length bins from fftUnordered replaced by
+                normalized samples in natural order.
+        Returns: True on success, false without writing for unsupported
+            plans or incorrect lengths.
+        Throws: Backend exceptions propagate.
         +/
         bool ifftUnordered(scope Z[] buffer) const
         {
@@ -1011,7 +1088,9 @@ private struct ExternalPlan(T, Backend, bool realOnly)
 
 /++
 Reusable native plan for any positive length that fits the required arrays.
-Copies share read-only tables. Each execution borrows disjoint caller buffers.
+Copies share read-only tables. Complex input and output can be identical
+for in-place execution. Keep all other buffers disjoint. In the signatures
+below, `Z` means `Complex!T`.
 Params:
     T = float, double or real.
 +/
@@ -1047,10 +1126,13 @@ struct FftComplexPlan(T)
         return m;
     }
 
-    /++ Params:
-            length = Proposed complex sample count, including one.
-        Returns: Allocation-free specification in complex elements. A zero length
-            means the size or a required array is unrepresentable.
+    /++
+    Calculate table and scratch sizes without allocating any storage.
+
+    Params:
+        length = Proposed complex sample count, including one.
+    Returns: Allocation-free specification in complex elements. A zero length
+        means the size or a required array is unrepresentable.
     +/
     static FftComplexSpec!T requirements(size_t length) @safe pure nothrow @nogc
     {
@@ -1065,21 +1147,27 @@ struct FftComplexPlan(T)
         return FftComplexSpec!T(length, m);
     }
 
-    /++ Params:
-            length = Proposed number of time samples.
-        Returns: Whether plan and scratch array lengths are representable,
-            without checking available memory.
+    /++
+    Check whether a transform length is supported without allocating a plan.
+
+    Params:
+        length = Proposed number of time samples.
+    Returns: Whether plan and scratch array lengths are representable,
+        without checking available memory.
     +/
     static bool supports(size_t length) @safe pure nothrow @nogc
     {
         return requirements(length).length != 0;
     }
 
-    /++ Params:
-            length = Positive number of samples, including one.
-        Returns: A fixed-length native plan with GC-owned tables.
-        Throws: FftException with FftStatus.unsupportedLength for zero or an
-            unrepresentable length.
+    /++
+    Create a reusable complex transform plan.
+
+    Params:
+        length = Positive number of samples, including one.
+    Returns: A fixed-length native plan with GC-owned tables.
+    Throws: FftException with FftStatus.unsupportedLength for zero or an
+        unrepresentable length.
     +/
     this(size_t length) @safe
     {
@@ -1088,11 +1176,15 @@ struct FftComplexPlan(T)
         this(layout);
     }
 
-    /++ Params:
-            length = Positive number of complex samples, including one.
-        Returns: An FftResult containing a complex plan with GC-owned tables.
-            Zero or unrepresentable lengths give FftStatus.unsupportedLength
-            and a default plan without allocating tables.
+    /++
+    Create a plan and report an unsupported length through the result
+    status.
+
+    Params:
+        length = Positive number of complex samples, including one.
+    Returns: An FftResult containing a complex plan with GC-owned tables.
+        Zero or unrepresentable lengths give FftStatus.unsupportedLength
+        and a default plan without allocating tables.
     +/
     static FftResult!(FftComplexPlan!T) tryCreate(size_t length) @safe pure nothrow
     {
@@ -1392,11 +1484,14 @@ struct FftComplexPlan(T)
         return Radix2!T.supports(n);
     }
 
-    /++ Params:
-            buffer = Exactly length samples, overwritten with unscaled bins in
-                kernel-specific order. Only pair bins produced by the same plan.
-        Returns: True on success. Unsupported plans and wrong lengths return
-            false without writing. Use ifftUnordered for reconstruction.
+    /++
+    Transform complex samples in place, keeping the kernel's bin order.
+
+    Params:
+        buffer = Exactly length samples, overwritten with unscaled bins in
+            kernel-specific order. Only pair bins produced by the same plan.
+    Returns: True on success. Unsupported plans and wrong lengths return
+        false without writing. Use ifftUnordered for reconstruction.
     +/
     bool fftUnordered(scope Z[] buffer) const @safe pure nothrow @nogc
     {
@@ -1405,11 +1500,15 @@ struct FftComplexPlan(T)
         return true;
     }
 
-    /++ Params:
-            buffer = Exactly length bins in fftUnordered order, overwritten
-                with normalized samples in natural order.
-        Returns: True on success. Unsupported plans and wrong lengths return
-            false without writing.
+    /++
+    Invert the spectrum produced by `fftUnordered` and normalize the
+    samples.
+
+    Params:
+        buffer = Exactly length bins in fftUnordered order, overwritten
+            with normalized samples in natural order.
+    Returns: True on success. Unsupported plans and wrong lengths return
+        false without writing.
     +/
     bool ifftUnordered(scope Z[] buffer) const @safe pure nothrow @nogc
     {
@@ -1493,10 +1592,13 @@ struct FftRealPlan(T)
     private size_t n;
     @disable this();
 
-    /++ Params:
-            length = Proposed real sample count, including one.
-        Returns: Allocation-free specification in complex elements. A zero length
-            means the size or a required array is unrepresentable.
+    /++
+    Calculate table and scratch sizes without allocating any storage.
+
+    Params:
+        length = Proposed real sample count, including one.
+    Returns: Allocation-free specification in complex elements. A zero length
+        means the size or a required array is unrepresentable.
     +/
     static FftRealSpec!T requirements(size_t length) @safe pure nothrow @nogc
     {
@@ -1508,21 +1610,27 @@ struct FftRealPlan(T)
         return FftRealSpec!T(length, inner);
     }
 
-    /++ Params:
-            length = Proposed number of real samples.
-        Returns: Whether plan and scratch sizes are representable,
-            without checking available memory.
+    /++
+    Check whether a transform length is supported without allocating a plan.
+
+    Params:
+        length = Proposed number of real samples.
+    Returns: Whether plan and scratch sizes are representable,
+        without checking available memory.
     +/
     static bool supports(size_t length) @safe pure nothrow @nogc
     {
         return requirements(length).length != 0;
     }
 
-    /++ Params:
-            length = Positive number of real samples, including one.
-        Returns: A reusable plan with GC-owned tables for exactly length samples.
-        Throws: FftException with FftStatus.unsupportedLength for zero or an
-            unrepresentable length.
+    /++
+    Create a reusable real transform plan.
+
+    Params:
+        length = Positive number of real samples, including one.
+    Returns: A reusable plan with GC-owned tables for exactly length samples.
+    Throws: FftException with FftStatus.unsupportedLength for zero or an
+        unrepresentable length.
     +/
     this(size_t length) @safe
     {
@@ -1531,11 +1639,15 @@ struct FftRealPlan(T)
         this(layout);
     }
 
-    /++ Params:
-            length = Positive number of real samples, including one.
-        Returns: An FftResult containing a real plan with GC-owned tables.
-            Zero or unrepresentable lengths give FftStatus.unsupportedLength
-            and a default plan without allocating tables.
+    /++
+    Create a plan and report an unsupported length through the result
+    status.
+
+    Params:
+        length = Positive number of real samples, including one.
+    Returns: An FftResult containing a real plan with GC-owned tables.
+        Zero or unrepresentable lengths give FftStatus.unsupportedLength
+        and a default plan without allocating tables.
     +/
     static FftResult!(FftRealPlan!T) tryCreate(size_t length) @safe pure nothrow
     {
@@ -1737,11 +1849,14 @@ private struct Prepared(S, Owner, alias Factory = void)
             return Radix2!Scalar.supports(length);
         }
 
-        /++ Params:
-                buffer = Exactly length samples overwritten with unscaled bins
-                    in kernel-specific order. Pair with ifftUnordered.
-            Returns: True on success. Unsupported plans and wrong lengths
-                return false without writing.
+        /++
+        Transform complex samples in place, keeping the kernel's bin order.
+
+        Params:
+            buffer = Exactly length samples overwritten with unscaled bins
+                in kernel-specific order. Pair with ifftUnordered.
+        Returns: True on success. Unsupported plans and wrong lengths
+            return false without writing.
         +/
         bool fftUnordered(scope Z[] buffer) const @safe pure nothrow @nogc
         {
@@ -1750,11 +1865,15 @@ private struct Prepared(S, Owner, alias Factory = void)
             return view.fftUnordered(buffer);
         }
 
-        /++ Params:
-                buffer = Exactly length bins in fftUnordered order overwritten
-                    with normalized samples in natural order.
-            Returns: True on success. Unsupported plans and wrong lengths
-                return false without writing.
+        /++
+        Invert the spectrum produced by `fftUnordered` and normalize the
+        samples.
+
+        Params:
+            buffer = Exactly length bins in fftUnordered order overwritten
+                with normalized samples in natural order.
+        Returns: True on success. Unsupported plans and wrong lengths
+            return false without writing.
         +/
         bool ifftUnordered(scope Z[] buffer) const @safe pure nothrow @nogc
         {
@@ -1868,12 +1987,15 @@ private size_t totalWorkspace(T)(size_t tables, size_t scratch) @safe pure nothr
         ? size_t.max : tables + scratch;
 }
 
-/++ Params:
-        T = float, double or real.
-        n = Positive number of complex samples.
-    Returns: Combined table and scratch count in Complex!T elements
-        for fftInto or ifftInto. A singleton needs zero. Invalid or overflowing
-        lengths return size_t.max.
+/++
+Size the workspace for a one-off complex transform in either direction.
+
+Params:
+    T = float, double or real.
+    n = Positive number of complex samples.
+Returns: Combined table and scratch count in Complex!T elements
+    for fftInto or ifftInto. A singleton needs zero. Invalid or overflowing
+    lengths return size_t.max.
 +/
 size_t fftWorkspaceLength(T)(size_t n) @safe pure nothrow @nogc
     if (scalar!T)
@@ -1883,12 +2005,15 @@ size_t fftWorkspaceLength(T)(size_t n) @safe pure nothrow @nogc
     return totalWorkspace!T(spec.tableLength, spec.forwardScratchLength);
 }
 
-/++ Params:
-        T = float, double or real.
-        n = Original positive real sample count.
-    Returns: Combined table and scratch count in Complex!T elements
-        for rfftInto. A singleton needs zero. Invalid or overflowing
-        lengths return size_t.max.
+/++
+Size the workspace for a one-off real forward transform.
+
+Params:
+    T = float, double or real.
+    n = Original positive real sample count.
+Returns: Combined table and scratch count in Complex!T elements
+    for rfftInto. A singleton needs zero. Invalid or overflowing
+    lengths return size_t.max.
 +/
 size_t rfftWorkspaceLength(T)(size_t n) @safe pure nothrow @nogc
     if (scalar!T)
@@ -1898,12 +2023,16 @@ size_t rfftWorkspaceLength(T)(size_t n) @safe pure nothrow @nogc
     return totalWorkspace!T(spec.tableLength, spec.forwardScratchLength);
 }
 
-/++ Params:
-        T = float, double or real.
-        n = Original positive real sample count.
-    Returns: Combined table and scratch count in Complex!T elements
-        for irfftInto. A singleton needs zero. Invalid or overflowing
-        lengths return size_t.max.
+/++
+Size the workspace for a one-off real inverse using the original sample
+count.
+
+Params:
+    T = float, double or real.
+    n = Original positive real sample count.
+Returns: Combined table and scratch count in Complex!T elements
+    for irfftInto. A singleton needs zero. Invalid or overflowing
+    lengths return size_t.max.
 +/
 size_t irfftWorkspaceLength(T)(size_t n) @safe pure nothrow @nogc
     if (scalar!T)
@@ -2059,17 +2188,23 @@ private auto workspace(T)(size_t count) @safe pure nothrow
     return count ? new Complex!T[count] : null;
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N complex samples, preserved unless used as output.
-        output = Exactly N unscaled bins, DC first. May equal input exactly.
-        W = Inferred mutable complex array type or typeof(null).
-        workspace = Disjoint workspace of at least fftWorkspaceLength!T(N)
-            complex elements. Holds temporary coefficients and scratch.
-    Returns: `void` for fftInto. tryFftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Uses caller-provided storage.
-    Throws: fftInto throws `FftException` on validation failure.
+/++
+Write the complex spectrum into an existing buffer.
+
+This one-off call computes its own coefficients. Supply the temporary
+storage explicitly.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N complex samples, preserved unless used as output.
+    output = Exactly N unscaled bins, DC first. May equal input exactly.
+    W = Inferred mutable complex array type or typeof(null).
+    workspace = Disjoint workspace of at least fftWorkspaceLength!T(N)
+        complex elements. Holds temporary coefficients and scratch.
+Returns: `fftInto` returns `void`. `tryFftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `fftInto` throws `FftException` on validation failure.
 +/
 void fftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
     scope auto ref W workspace) @safe pure
@@ -2087,14 +2222,20 @@ FftStatus tryFftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] out
     return oneOffComplex!false(input, output, work);
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N complex samples, preserved unless used as output.
-        output = Exactly N unscaled bins, DC first. May equal input exactly.
-    Returns: `void` for fftInto. tryFftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Allocates GC workspace when needed.
-    Throws: fftInto throws `FftException` on validation failure.
+/++
+Write the complex spectrum into an existing buffer.
+
+This one-off call computes its own coefficients. The GC supplies temporary
+storage when needed.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N complex samples, preserved unless used as output.
+    output = Exactly N unscaled bins, DC first. May equal input exactly.
+Returns: `fftInto` returns `void`. `tryFftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `fftInto` throws `FftException` on validation failure.
 +/
 void fftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe pure
     if (scalar!T)
@@ -2112,20 +2253,27 @@ FftStatus tryFftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output
     return tryFftInto(input, output, workspace!T(count));
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N complex samples, preserved unless used as output.
-        output = Destination for N unscaled bins, DC first. May equal input
-            exactly when the plan supports inPlace.
-        W = Inferred mutable complex array type or typeof(null).
-        scratch = Disjoint complex workspace of at least scratchLength.
-            Pass null for zero available elements.
-    Returns: `void` for fftInto. tryFftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Uses caller-provided storage.
-    Throws: fftInto throws `FftException` on validation failure.
+/++
+Write the complex spectrum into an existing buffer.
+
+Reuse the plan's coefficients. Supply the temporary storage explicitly.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N complex samples, preserved unless used as output.
+    output = Destination for N unscaled bins, DC first. May equal input
+        exactly when the plan supports inPlace.
+    W = Inferred mutable complex array type or typeof(null).
+    scratch = Disjoint complex workspace of at least scratchLength.
+        Pass null for zero available elements.
+Returns: `fftInto` returns `void`. `tryFftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `fftInto` throws `FftException` on validation failure.
+    Both calls propagate external kernel exceptions. A failing kernel
+    may already have written to the destination.
 +/
 void fftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output, scope auto ref W scratch)
@@ -2154,17 +2302,25 @@ FftStatus tryFftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
     assert(plan.tryIfftInto(bins, bins, scratch) == FftStatus.success);
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N complex samples, preserved unless used as output.
-        output = Destination for N unscaled bins, DC first. May equal input
-            exactly when the plan supports inPlace.
-    Returns: `void` for fftInto. tryFftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Allocates GC workspace when needed.
-    Throws: fftInto throws `FftException` on validation failure.
+/++
+Write the complex spectrum into an existing buffer.
+
+Reuse the plan's coefficients. The GC supplies temporary storage when
+needed.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N complex samples, preserved unless used as output.
+    output = Destination for N unscaled bins, DC first. May equal input
+        exactly when the plan supports inPlace.
+Returns: `fftInto` returns `void`. `tryFftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `fftInto` throws `FftException` on validation failure.
+    Both calls propagate external kernel exceptions. A failing kernel
+    may already have written to the destination.
 +/
 void fftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output)
@@ -2184,15 +2340,22 @@ FftStatus tryFftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
     return tryFftInto(plan, input, output, workspace!T(plan.scratchLength));
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N complex samples, preserved.
-    Returns: New GC array containing N unscaled bins, DC first.
-        tryFft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: fft throws FftException for an invalid plan or input length.
+/++
+Compute the complex spectrum with a prepared plan.
+
+The result is a new garbage-collected array. The first bin is the sum of the
+samples. Use `ifft` to recover the input.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N complex samples, preserved.
+Returns: `Complex!T[]` containing N unscaled bins, DC first.
+    tryFft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: fft throws FftException for an invalid plan or input length.
+    Both calls propagate exceptions from an external kernel.
 +/
 Complex!T[] fft(T, P)(ref const P plan, scope const(Complex!T)[] input)
     if (complexCapable!(P, T))
@@ -2207,17 +2370,24 @@ FftResult!(Complex!T[]) tryFft(T, P)(ref const P plan, scope const(Complex!T)[] 
     return dynamicResult!(tryFftInto, Complex!T)(plan, input, plan.length, plan.length);
 }
 
-/++ Params:
-        P = Prepared complex plan type.
-        T = float, double or real.
-        N = Positive transform length inferred from the input.
-        plan = Reusable plan for exactly N samples.
-        input = Preserved N complex samples.
-    Returns: Static array of N unscaled complex bins, DC first.
-        Scratch above 32 KiB uses the GC.
-        tryFft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: fft throws FftException if the plan length differs from N.
+/++
+Compute the complex spectrum with a prepared plan.
+
+The result has a fixed length known at compile time. The first bin is the
+sum of the samples. Use `ifft` to recover the input.
+
+Params:
+    P = Prepared complex plan type.
+    T = Sample component type (`float`, `double` or `real`).
+    N = Positive transform length inferred from the input.
+    plan = Reusable plan for exactly N samples.
+    input = Preserved N complex samples.
+Returns: `Complex!T[N]` containing N unscaled complex bins, DC first.
+    Scratch above 32 KiB uses the GC.
+    tryFft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: fft throws FftException if the plan length differs from N.
+    Both calls propagate exceptions from an external kernel.
 +/
 auto fft(T, P, size_t N)(ref const P plan, scope auto ref const(Complex!T)[N] input)
     if (complexCapable!(P, T) && N > 0)
@@ -2236,13 +2406,19 @@ FftResult!(Complex!T[N]) tryFft(T, P, size_t N)(ref const P plan, scope auto ref
     return result;
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N complex samples, preserved. N must be positive.
-    Returns: New GC array containing N unscaled bins, DC first.
-        tryFft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: fft throws FftException for unsupported or inconsistent lengths.
+/++
+Compute the complex spectrum.
+
+The result is a new garbage-collected array. The first bin is the sum of the
+samples. Use `ifft` to recover the input.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N complex samples, preserved. N must be positive.
+Returns: `Complex!T[]` containing N unscaled bins, DC first.
+    tryFft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: fft throws FftException for unsupported lengths.
 +/
 Complex!T[] fft(T)(scope const(Complex!T)[] input) @safe
     if (scalar!T)
@@ -2261,14 +2437,20 @@ FftResult!(Complex!T[]) tryFft(T)(scope const(Complex!T)[] input) @safe pure not
     return tryFft(plan, input);
 }
 
-/++ Params:
-        T = float, double or real.
-        N = Positive sample count inferred from the array.
-        input = N complex samples, preserved.
-    Returns: A static array of N unscaled complex bins, DC first.
-        Temporary storage above 32 KiB uses the GC.
-        tryFft wraps the array in an FftResult with FftStatus.success.
-        Unsupported lengths are rejected at compile time.
+/++
+Compute the complex spectrum.
+
+The result has a fixed length known at compile time. The first bin is the
+sum of the samples. Use `ifft` to recover the input.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    N = Positive sample count inferred from the array.
+    input = N complex samples, preserved.
+Returns: `Complex!T[N]` containing N unscaled complex bins, DC first.
+    Temporary storage above 32 KiB uses the GC.
+    tryFft wraps the array in an FftResult with FftStatus.success.
+    Unsupported lengths are rejected at compile time.
 +/
 auto fft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure nothrow
     if (scalar!T && N > 0)
@@ -2288,18 +2470,23 @@ FftResult!(Complex!T[N]) tryFft(T, size_t N)(scope auto ref const(Complex!T)[N] 
     return result;
 }
 
-/++ Params:
-        A = Phobos-compatible allocator type.
-        T = float, double or real.
-        allocator = Supplies the result and temporary storage. Dispose the
-            returned array with this allocator before it goes out of scope.
-        input = N complex samples, preserved.
-    Returns: Native array of N unscaled complex bins. Dispose it with allocator.
-        tryMakeFft returns an FftResult with that array or a failure status and null.
-        Short result and workspace allocations report insufficientStorage and
-        insufficientWorkspace respectively. Temporary storage is released before return.
-    Throws: makeFft throws FftException for invalid arguments or short allocations.
-        Both variants propagate exceptions from allocator.
+/++
+Compute the complex spectrum.
+
+The first bin is the sum of the samples. Use `ifft` to recover the input.
+
+Params:
+    A = Phobos-compatible allocator type.
+    T = Sample component type (`float`, `double` or `real`).
+    allocator = Supplies the result and temporary storage. Dispose the
+        returned array with this allocator before it goes out of scope.
+    input = N complex samples, preserved.
+Returns: Native array of N unscaled complex bins. Dispose it with allocator.
+    tryMakeFft returns an FftResult with that array or a failure status and null.
+    Short result and workspace allocations report insufficientStorage and
+    insufficientWorkspace respectively. Temporary storage is released before return.
+Throws: makeFft throws FftException for invalid arguments or short allocations.
+    Both variants propagate exceptions from allocator.
 +/
 Complex!T[] makeFft(A, T)(ref A allocator, scope const(Complex!T)[] input)
     if (scalar!T)
@@ -2317,20 +2504,25 @@ FftResult!(Complex!T[]) tryMakeFft(A, T)(ref A allocator, scope const(Complex!T)
     return allocateTransform!(tryFftInto, T, Z, Z)(allocator, input, input.length, count);
 }
 
-/++ Params:
-        P = Prepared complex plan type.
-        plan = Reusable plan for the original sample count.
-        A = Phobos-compatible allocator type.
-        T = float, double or real.
-        allocator = Supplies the result and temporary storage. Dispose the
-            returned array with this allocator before it goes out of scope.
-        input = N complex samples, preserved.
-    Returns: Native array of N unscaled complex bins. Dispose it with allocator.
-        tryMakeFft returns an FftResult with that array or a failure status and null.
-        Short result and workspace allocations report insufficientStorage and
-        insufficientWorkspace respectively. Temporary storage is released before return.
-    Throws: makeFft throws FftException for invalid arguments or short allocations.
-        Both variants propagate exceptions from allocator.
+/++
+Compute the complex spectrum with a prepared plan.
+
+The first bin is the sum of the samples. Use `ifft` to recover the input.
+
+Params:
+    P = Prepared complex plan type.
+    plan = Reusable plan for the original sample count.
+    A = Phobos-compatible allocator type.
+    T = Sample component type (`float`, `double` or `real`).
+    allocator = Supplies the result and temporary storage. Dispose the
+        returned array with this allocator before it goes out of scope.
+    input = N complex samples, preserved.
+Returns: Native array of N unscaled complex bins. Dispose it with allocator.
+    tryMakeFft returns an FftResult with that array or a failure status and null.
+    Short result and workspace allocations report insufficientStorage and
+    insufficientWorkspace respectively. Temporary storage is released before return.
+Throws: makeFft throws FftException for invalid arguments or short allocations.
+    Both calls propagate exceptions from the allocator or external kernel.
 +/
 Complex!T[] makeFft(P, A, T)(ref const P plan, ref A allocator,
     scope const(Complex!T)[] input)
@@ -2355,17 +2547,23 @@ FftResult!(Complex!T[]) tryMakeFft(P, A, T)(ref const P plan, ref A allocator,
         n, plan.scratchLength);
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N bins in natural order, preserved unless used as output.
-        output = Exactly N normalized complex samples. May equal input exactly.
-        W = Inferred mutable complex array type or typeof(null).
-        workspace = Disjoint workspace of at least fftWorkspaceLength!T(N)
-            complex elements. Holds temporary coefficients and scratch.
-    Returns: `void` for ifftInto. tryIfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Uses caller-provided storage.
-    Throws: ifftInto throws `FftException` on validation failure.
+/++
+Write the complex signal into an existing buffer.
+
+This one-off call computes its own coefficients. Supply the temporary
+storage explicitly.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N bins in natural order, preserved unless used as output.
+    output = Exactly N normalized complex samples. May equal input exactly.
+    W = Inferred mutable complex array type or typeof(null).
+    workspace = Disjoint workspace of at least fftWorkspaceLength!T(N)
+        complex elements. Holds temporary coefficients and scratch.
+Returns: `ifftInto` returns `void`. `tryIfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `ifftInto` throws `FftException` on validation failure.
 +/
 void ifftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] output,
     scope auto ref W workspace) @safe pure
@@ -2383,14 +2581,20 @@ FftStatus tryIfftInto(T, W)(scope const(Complex!T)[] input, scope Complex!T[] ou
     return oneOffComplex!true(input, output, work);
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N bins in natural order, preserved unless used as output.
-        output = Exactly N normalized complex samples. May equal input exactly.
-    Returns: `void` for ifftInto. tryIfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Allocates GC workspace when needed.
-    Throws: ifftInto throws `FftException` on validation failure.
+/++
+Write the complex signal into an existing buffer.
+
+This one-off call computes its own coefficients. The GC supplies temporary
+storage when needed.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N bins in natural order, preserved unless used as output.
+    output = Exactly N normalized complex samples. May equal input exactly.
+Returns: `ifftInto` returns `void`. `tryIfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `ifftInto` throws `FftException` on validation failure.
 +/
 void ifftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] output) @safe pure
     if (scalar!T)
@@ -2408,20 +2612,27 @@ FftStatus tryIfftInto(T)(scope const(Complex!T)[] input, scope Complex!T[] outpu
     return tryIfftInto(input, output, workspace!T(count));
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N bins in natural order, preserved unless used as output.
-        output = Destination for N normalized complex samples. May equal input
-            exactly when the plan supports inPlace.
-        W = Inferred mutable complex array type or typeof(null).
-        scratch = Disjoint complex workspace of at least scratchLength.
-            Pass null for zero available elements.
-    Returns: `void` for ifftInto. tryIfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Uses caller-provided storage.
-    Throws: ifftInto throws `FftException` on validation failure.
+/++
+Write the complex signal into an existing buffer.
+
+Reuse the plan's coefficients. Supply the temporary storage explicitly.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N bins in natural order, preserved unless used as output.
+    output = Destination for N normalized complex samples. May equal input
+        exactly when the plan supports inPlace.
+    W = Inferred mutable complex array type or typeof(null).
+    scratch = Disjoint complex workspace of at least scratchLength.
+        Pass null for zero available elements.
+Returns: `ifftInto` returns `void`. `tryIfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `ifftInto` throws `FftException` on validation failure.
+    Both calls propagate external kernel exceptions. A failing kernel
+    may already have written to the destination.
 +/
 void ifftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output, scope auto ref W scratch)
@@ -2438,17 +2649,25 @@ FftStatus tryIfftInto(T, W, P)(ref const P plan, scope const(Complex!T)[] input,
     return complexInto!(true, T)(plan, input, output, scratch);
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N bins in natural order, preserved unless used as output.
-        output = Destination for N normalized complex samples. May equal input
-            exactly when the plan supports inPlace.
-    Returns: `void` for ifftInto. tryIfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Allocates GC workspace when needed.
-    Throws: ifftInto throws `FftException` on validation failure.
+/++
+Write the complex signal into an existing buffer.
+
+Reuse the plan's coefficients. The GC supplies temporary storage when
+needed.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N bins in natural order, preserved unless used as output.
+    output = Destination for N normalized complex samples. May equal input
+        exactly when the plan supports inPlace.
+Returns: `ifftInto` returns `void`. `tryIfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `ifftInto` throws `FftException` on validation failure.
+    Both calls propagate external kernel exceptions. A failing kernel
+    may already have written to the destination.
 +/
 void ifftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
     scope Complex!T[] output)
@@ -2468,15 +2687,22 @@ FftStatus tryIfftInto(T, P)(ref const P plan, scope const(Complex!T)[] input,
     return tryIfftInto(plan, input, output, workspace!T(plan.scratchLength));
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N bins in natural order, preserved.
-    Returns: New GC array containing N normalized complex samples.
-        tryIfft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: ifft throws FftException for an invalid plan or input length.
+/++
+Reconstruct the complex signal with a prepared plan.
+
+The result is a new garbage-collected array. The inverse divides by the
+sample count, so no further scaling is needed.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N bins in natural order, preserved.
+Returns: `Complex!T[]` containing N normalized complex samples.
+    tryIfft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: ifft throws FftException for an invalid plan or input length.
+    Both calls propagate exceptions from an external kernel.
 +/
 Complex!T[] ifft(T, P)(ref const P plan, scope const(Complex!T)[] input)
     if (complexCapable!(P, T))
@@ -2491,17 +2717,24 @@ FftResult!(Complex!T[]) tryIfft(T, P)(ref const P plan, scope const(Complex!T)[]
     return dynamicResult!(tryIfftInto, Complex!T)(plan, input, plan.length, plan.length);
 }
 
-/++ Params:
-        P = Prepared complex plan type.
-        T = float, double or real.
-        N = Positive transform length inferred from the input.
-        plan = Reusable plan for exactly N samples.
-        input = Preserved N complex bins.
-    Returns: Static array of N normalized samples.
-        Scratch above 32 KiB uses the GC.
-        tryIfft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: ifft throws FftException if the plan length differs from N.
+/++
+Reconstruct the complex signal with a prepared plan.
+
+The result has a fixed length known at compile time. The inverse divides by
+the sample count, so no further scaling is needed.
+
+Params:
+    P = Prepared complex plan type.
+    T = Sample component type (`float`, `double` or `real`).
+    N = Positive transform length inferred from the input.
+    plan = Reusable plan for exactly N samples.
+    input = Preserved N complex bins.
+Returns: `Complex!T[N]` containing N normalized samples.
+    Scratch above 32 KiB uses the GC.
+    tryIfft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: ifft throws FftException if the plan length differs from N.
+    Both calls propagate exceptions from an external kernel.
 +/
 auto ifft(T, P, size_t N)(ref const P plan, scope auto ref const(Complex!T)[N] input)
     if (complexCapable!(P, T) && N > 0)
@@ -2520,13 +2753,19 @@ FftResult!(Complex!T[N]) tryIfft(T, P, size_t N)(ref const P plan, scope auto re
     return result;
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N bins in natural order, preserved. N must be positive.
-    Returns: New GC array containing N normalized complex samples.
-        tryIfft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: ifft throws FftException for unsupported or inconsistent lengths.
+/++
+Reconstruct the complex signal.
+
+The result is a new garbage-collected array. The inverse divides by the
+sample count, so no further scaling is needed.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N bins in natural order, preserved. N must be positive.
+Returns: `Complex!T[]` containing N normalized complex samples.
+    tryIfft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: ifft throws FftException for unsupported lengths.
 +/
 Complex!T[] ifft(T)(scope const(Complex!T)[] input) @safe
     if (scalar!T)
@@ -2545,14 +2784,20 @@ FftResult!(Complex!T[]) tryIfft(T)(scope const(Complex!T)[] input) @safe pure no
     return tryIfft(plan, input);
 }
 
-/++ Params:
-        T = float, double or real.
-        N = Positive bin count inferred from the array.
-        input = N complex bins in natural order, preserved.
-    Returns: A static array of N normalized complex samples.
-        Temporary storage above 32 KiB uses the GC.
-        tryIfft wraps the array in an FftResult with FftStatus.success.
-        Unsupported lengths are rejected at compile time.
+/++
+Reconstruct the complex signal.
+
+The result has a fixed length known at compile time. The inverse divides by
+the sample count, so no further scaling is needed.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    N = Positive bin count inferred from the array.
+    input = N complex bins in natural order, preserved.
+Returns: `Complex!T[N]` containing N normalized complex samples.
+    Temporary storage above 32 KiB uses the GC.
+    tryIfft wraps the array in an FftResult with FftStatus.success.
+    Unsupported lengths are rejected at compile time.
 +/
 auto ifft(T, size_t N)(scope auto ref const(Complex!T)[N] input) @safe pure nothrow
     if (scalar!T && N > 0)
@@ -2572,18 +2817,23 @@ FftResult!(Complex!T[N]) tryIfft(T, size_t N)(scope auto ref const(Complex!T)[N]
     return result;
 }
 
-/++ Params:
-        A = Phobos-compatible allocator type.
-        T = float, double or real.
-        allocator = Supplies the result and temporary storage. Dispose the
-            returned array with this allocator before it goes out of scope.
-        input = N natural-order bins, preserved.
-    Returns: Native array of N normalized complex samples. Dispose it with allocator.
-        tryMakeIfft returns an FftResult with that array or a failure status and null.
-        Short result and workspace allocations report insufficientStorage and
-        insufficientWorkspace respectively. Temporary storage is released before return.
-    Throws: makeIfft throws FftException for invalid arguments or short allocations.
-        Both variants propagate exceptions from allocator.
+/++
+Reconstruct the complex signal.
+
+The inverse divides by the sample count, so no further scaling is needed.
+
+Params:
+    A = Phobos-compatible allocator type.
+    T = Sample component type (`float`, `double` or `real`).
+    allocator = Supplies the result and temporary storage. Dispose the
+        returned array with this allocator before it goes out of scope.
+    input = N natural-order bins, preserved.
+Returns: Native array of N normalized complex samples. Dispose it with allocator.
+    tryMakeIfft returns an FftResult with that array or a failure status and null.
+    Short result and workspace allocations report insufficientStorage and
+    insufficientWorkspace respectively. Temporary storage is released before return.
+Throws: makeIfft throws FftException for invalid arguments or short allocations.
+    Both variants propagate exceptions from allocator.
 +/
 Complex!T[] makeIfft(A, T)(ref A allocator, scope const(Complex!T)[] input)
     if (scalar!T)
@@ -2601,20 +2851,25 @@ FftResult!(Complex!T[]) tryMakeIfft(A, T)(ref A allocator, scope const(Complex!T
     return allocateTransform!(tryIfftInto, T, Z, Z)(allocator, input, input.length, count);
 }
 
-/++ Params:
-        P = Prepared complex plan type.
-        plan = Reusable plan for the original sample count.
-        A = Phobos-compatible allocator type.
-        T = float, double or real.
-        allocator = Supplies the result and temporary storage. Dispose the
-            returned array with this allocator before it goes out of scope.
-        input = N natural-order bins, preserved.
-    Returns: Native array of N normalized complex samples. Dispose it with allocator.
-        tryMakeIfft returns an FftResult with that array or a failure status and null.
-        Short result and workspace allocations report insufficientStorage and
-        insufficientWorkspace respectively. Temporary storage is released before return.
-    Throws: makeIfft throws FftException for invalid arguments or short allocations.
-        Both variants propagate exceptions from allocator.
+/++
+Reconstruct the complex signal with a prepared plan.
+
+The inverse divides by the sample count, so no further scaling is needed.
+
+Params:
+    P = Prepared complex plan type.
+    plan = Reusable plan for the original sample count.
+    A = Phobos-compatible allocator type.
+    T = Sample component type (`float`, `double` or `real`).
+    allocator = Supplies the result and temporary storage. Dispose the
+        returned array with this allocator before it goes out of scope.
+    input = N natural-order bins, preserved.
+Returns: Native array of N normalized complex samples. Dispose it with allocator.
+    tryMakeIfft returns an FftResult with that array or a failure status and null.
+    Short result and workspace allocations report insufficientStorage and
+    insufficientWorkspace respectively. Temporary storage is released before return.
+Throws: makeIfft throws FftException for invalid arguments or short allocations.
+    Both calls propagate exceptions from the allocator or external kernel.
 +/
 Complex!T[] makeIfft(P, A, T)(ref const P plan, ref A allocator,
     scope const(Complex!T)[] input)
@@ -2639,17 +2894,23 @@ FftResult!(Complex!T[]) tryMakeIfft(P, A, T)(ref const P plan, ref A allocator,
         n, plan.scratchLength);
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N real samples, preserved.
-        output = Exactly N / 2 + 1 unscaled complex bins. Disjoint from input.
-        W = Inferred mutable complex array type or typeof(null).
-        workspace = Disjoint workspace of at least rfftWorkspaceLength!T(N)
-            complex elements. Holds temporary coefficients and scratch.
-    Returns: `void` for rfftInto. tryRfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Uses caller-provided storage.
-    Throws: rfftInto throws `FftException` on validation failure.
+/++
+Write the half spectrum of a real signal into an existing buffer.
+
+This one-off call computes its own coefficients. Supply the temporary
+storage explicitly.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N real samples, preserved.
+    output = Exactly N / 2 + 1 unscaled complex bins. Disjoint from input.
+    W = Inferred mutable complex array type or typeof(null).
+    workspace = Disjoint workspace of at least rfftWorkspaceLength!T(N)
+        complex elements. Holds temporary coefficients and scratch.
+Returns: `rfftInto` returns `void`. `tryRfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `rfftInto` throws `FftException` on validation failure.
 +/
 void rfftInto(T, W)(scope const(T)[] input, scope Complex!T[] output,
     scope auto ref W workspace) @safe pure
@@ -2689,14 +2950,20 @@ FftStatus tryRfftInto(T, W)(scope const(T)[] input, scope Complex!T[] output,
     assert(bins[0] == Sample(36, 0));
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N real samples, preserved.
-        output = Exactly N / 2 + 1 unscaled complex bins. Disjoint from input.
-    Returns: `void` for rfftInto. tryRfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Allocates GC workspace when needed.
-    Throws: rfftInto throws `FftException` on validation failure.
+/++
+Write the half spectrum of a real signal into an existing buffer.
+
+This one-off call computes its own coefficients. The GC supplies temporary
+storage when needed.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N real samples, preserved.
+    output = Exactly N / 2 + 1 unscaled complex bins. Disjoint from input.
+Returns: `rfftInto` returns `void`. `tryRfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `rfftInto` throws `FftException` on validation failure.
 +/
 void rfftInto(T)(scope const(T)[] input, scope Complex!T[] output) @safe pure
     if (scalar!T)
@@ -2714,20 +2981,28 @@ FftStatus tryRfftInto(T)(scope const(T)[] input, scope Complex!T[] output) @safe
     return tryRfftInto(input, output, workspace!T(count));
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared real or complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N real samples, preserved.
-        output = Destination for N / 2 + 1 unscaled bins. Disjoint from input.
-        W = Inferred mutable complex array type or typeof(null).
-        scratch = Disjoint complex workspace of at least forwardScratchLength on
-            a real plan or realScratchLength on a complex plan.
-            Pass null for zero available elements.
-    Returns: `void` for rfftInto. tryRfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Uses caller-provided storage.
-    Throws: rfftInto throws `FftException` on validation failure.
+/++
+Write the half spectrum of a real signal into an existing buffer.
+
+Reuse the plan's coefficients. Supply the temporary storage explicitly.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared real or complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N real samples, preserved.
+    output = Destination for N / 2 + 1 unscaled bins. Disjoint from input.
+    W = Inferred mutable complex array type or typeof(null).
+    scratch = Disjoint complex workspace of at least forwardScratchLength on
+        a real plan or realScratchLength on a complex plan.
+        Pass null for zero available elements.
+Returns: `rfftInto` returns `void`. `tryRfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `rfftInto` throws `FftException` on validation failure.
+    Both calls propagate external kernel exceptions. The real adapter
+    runs the kernel in scratch and copies the result to the destination
+    only after the kernel succeeds.
 +/
 void rfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
     scope Complex!T[] output, scope auto ref W scratch)
@@ -2776,16 +3051,25 @@ FftStatus tryRfftInto(P, T, W)(ref const P plan, scope const(T)[] input,
     assert(x[] == [1.0, 0, 1, 0, 1, 0]);
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared real or complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N real samples, preserved.
-        output = Destination for N / 2 + 1 unscaled bins. Disjoint from input.
-    Returns: `void` for rfftInto. tryRfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Allocates GC workspace when needed.
-    Throws: rfftInto throws `FftException` on validation failure.
+/++
+Write the half spectrum of a real signal into an existing buffer.
+
+Reuse the plan's coefficients. The GC supplies temporary storage when
+needed.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared real or complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N real samples, preserved.
+    output = Destination for N / 2 + 1 unscaled bins. Disjoint from input.
+Returns: `rfftInto` returns `void`. `tryRfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `rfftInto` throws `FftException` on validation failure.
+    Both calls propagate external kernel exceptions. The real adapter
+    runs the kernel in scratch and copies the result to the destination
+    only after the kernel succeeds.
 +/
 void rfftInto(P, T)(ref const P plan, scope const(T)[] input,
     scope Complex!T[] output)
@@ -2805,15 +3089,22 @@ FftStatus tryRfftInto(P, T)(ref const P plan, scope const(T)[] input,
     return tryRfftInto(plan, input, output, workspace!T(realWork!false(plan)));
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared real or complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N real samples, preserved.
-    Returns: New GC array containing N / 2 + 1 unscaled bins.
-        tryRfft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: rfft throws FftException for an invalid plan or input length.
+/++
+Compute the nonnegative frequencies of a real signal with a prepared plan.
+
+The result is a new garbage-collected array. Bin zero contains the sum of
+the samples. Keep the original length for `irfft`.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared real or complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N real samples, preserved.
+Returns: `Complex!T[]` containing N / 2 + 1 unscaled bins.
+    tryRfft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: rfft throws FftException for an invalid plan or input length.
+    Both calls propagate exceptions from an external kernel.
 +/
 Complex!T[] rfft(P, T)(ref const P plan, scope const(T)[] input)
     if (realCapable!(P, T))
@@ -2828,17 +3119,24 @@ FftResult!(Complex!T[]) tryRfft(P, T)(ref const P plan, scope const(T)[] input)
     return dynamicResult!(tryRfftInto, Complex!T)(plan, input, plan.length, plan.length / 2 + 1);
 }
 
-/++ Params:
-        P = Prepared real or complex plan type.
-        T = float, double or real.
-        N = Positive transform length inferred from the input.
-        plan = Reusable plan for exactly N samples.
-        input = Preserved N real samples.
-    Returns: Static array of N / 2 + 1 unscaled complex bins, DC first.
-        Scratch above 32 KiB uses the GC.
-        tryRfft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: rfft throws FftException if the plan length differs from N.
+/++
+Compute the nonnegative frequencies of a real signal with a prepared plan.
+
+The result has a fixed length known at compile time. Bin zero contains the
+sum of the samples. Keep the original length for `irfft`.
+
+Params:
+    P = Prepared real or complex plan type.
+    T = Sample component type (`float`, `double` or `real`).
+    N = Positive transform length inferred from the input.
+    plan = Reusable plan for exactly N samples.
+    input = Preserved N real samples.
+Returns: `Complex!T[N / 2 + 1]` containing N / 2 + 1 unscaled complex bins, DC first.
+    Scratch above 32 KiB uses the GC.
+    tryRfft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: rfft throws FftException if the plan length differs from N.
+    Both calls propagate exceptions from an external kernel.
 +/
 auto rfft(P, T, size_t N)(ref const P plan, scope auto ref const(T)[N] input)
     if (realCapable!(P, T) && N > 0)
@@ -2857,13 +3155,19 @@ FftResult!(Complex!T[N / 2 + 1]) tryRfft(P, T, size_t N)(ref const P plan, scope
     return result;
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N real samples, preserved. N must be positive.
-    Returns: New GC array containing N / 2 + 1 unscaled bins.
-        tryRfft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: rfft throws FftException for unsupported or inconsistent lengths.
+/++
+Compute the nonnegative frequencies of a real signal.
+
+The result is a new garbage-collected array. Bin zero contains the sum of
+the samples. Keep the original length for `irfft`.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N real samples, preserved. N must be positive.
+Returns: `Complex!T[]` containing N / 2 + 1 unscaled bins.
+    tryRfft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: rfft throws FftException for unsupported lengths.
 +/
 Complex!T[] rfft(T)(scope const(T)[] input) @safe
     if (scalar!T)
@@ -2893,14 +3197,20 @@ FftResult!(Complex!T[]) tryRfft(T)(scope const(T)[] input) @safe pure nothrow
     assert(empty.status == FftStatus.unsupportedLength && empty.value is null);
 }
 
-/++ Params:
-        T = float, double or real.
-        N = Positive sample count inferred from the array.
-        input = N real samples, preserved.
-    Returns: A static array of N / 2 + 1 unscaled complex bins, DC first.
-        Temporary storage above 32 KiB uses the GC.
-        tryRfft wraps the array in an FftResult with FftStatus.success.
-        Unsupported lengths are rejected at compile time.
+/++
+Compute the nonnegative frequencies of a real signal.
+
+The result has a fixed length known at compile time. Bin zero contains the
+sum of the samples. Keep the original length for `irfft`.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    N = Positive sample count inferred from the array.
+    input = N real samples, preserved.
+Returns: `Complex!T[N / 2 + 1]` containing N / 2 + 1 unscaled complex bins, DC first.
+    Temporary storage above 32 KiB uses the GC.
+    tryRfft wraps the array in an FftResult with FftStatus.success.
+    Unsupported lengths are rejected at compile time.
 +/
 auto rfft(T, size_t N)(scope auto ref const(T)[N] input) @safe pure nothrow
     if (scalar!T && N > 0)
@@ -2929,18 +3239,24 @@ FftResult!(Complex!T[N / 2 + 1]) tryRfft(T, size_t N)(scope auto ref const(T)[N]
     assert(bins[0] == Complex!double(36, 0));
 }
 
-/++ Params:
-        A = Phobos-compatible allocator type.
-        T = float, double or real.
-        allocator = Supplies both output and temporary storage. Keep it alive
-            until the returned array has been disposed with the same allocator.
-        input = Preserved N real samples.
-    Returns: Native array of N / 2 + 1 unscaled complex bins. Dispose it with allocator.
-        tryMakeRfft returns an FftResult with that array or a failure status and null.
-        Short result and workspace allocations report insufficientStorage and
-        insufficientWorkspace respectively. Temporary storage is released before return.
-    Throws: makeRfft throws FftException for invalid arguments or short allocations.
-        Both variants propagate exceptions from allocator.
+/++
+Compute the nonnegative frequencies of a real signal.
+
+Bin zero contains the sum of the samples. Keep the original length for
+`irfft`.
+
+Params:
+    A = Phobos-compatible allocator type.
+    T = Sample component type (`float`, `double` or `real`).
+    allocator = Supplies both output and temporary storage. Keep it alive
+        until the returned array has been disposed with the same allocator.
+    input = Preserved N real samples.
+Returns: Native array of N / 2 + 1 unscaled complex bins. Dispose it with allocator.
+    tryMakeRfft returns an FftResult with that array or a failure status and null.
+    Short result and workspace allocations report insufficientStorage and
+    insufficientWorkspace respectively. Temporary storage is released before return.
+Throws: makeRfft throws FftException for invalid arguments or short allocations.
+    Both variants propagate exceptions from allocator.
 +/
 Complex!T[] makeRfft(A, T)(ref A allocator, scope const(T)[] input)
     if (scalar!T)
@@ -2969,20 +3285,26 @@ FftResult!(Complex!T[]) tryMakeRfft(A, T)(ref A allocator, scope const(T)[] inpu
     assert(bins.value.length == 3 && bins.value[0] == Sample(10, 0));
 }
 
-/++ Params:
-        P = Prepared real or complex plan type.
-        plan = Reusable plan for the original sample count.
-        A = Phobos-compatible allocator type.
-        T = float, double or real.
-        allocator = Supplies both output and temporary storage. Keep it alive
-            until the returned array has been disposed with the same allocator.
-        input = Preserved N real samples.
-    Returns: Native array of N / 2 + 1 unscaled complex bins. Dispose it with allocator.
-        tryMakeRfft returns an FftResult with that array or a failure status and null.
-        Short result and workspace allocations report insufficientStorage and
-        insufficientWorkspace respectively. Temporary storage is released before return.
-    Throws: makeRfft throws FftException for invalid arguments or short allocations.
-        Both variants propagate exceptions from allocator.
+/++
+Compute the nonnegative frequencies of a real signal with a prepared plan.
+
+Bin zero contains the sum of the samples. Keep the original length for
+`irfft`.
+
+Params:
+    P = Prepared real or complex plan type.
+    plan = Reusable plan for the original sample count.
+    A = Phobos-compatible allocator type.
+    T = Sample component type (`float`, `double` or `real`).
+    allocator = Supplies both output and temporary storage. Keep it alive
+        until the returned array has been disposed with the same allocator.
+    input = Preserved N real samples.
+Returns: Native array of N / 2 + 1 unscaled complex bins. Dispose it with allocator.
+    tryMakeRfft returns an FftResult with that array or a failure status and null.
+    Short result and workspace allocations report insufficientStorage and
+    insufficientWorkspace respectively. Temporary storage is released before return.
+Throws: makeRfft throws FftException for invalid arguments or short allocations.
+    Both calls propagate exceptions from the allocator or external kernel.
 +/
 Complex!T[] makeRfft(P, A, T)(ref const P plan, ref A allocator,
     scope const(T)[] input)
@@ -3007,17 +3329,23 @@ FftResult!(Complex!T[]) tryMakeRfft(P, A, T)(ref const P plan, ref A allocator,
         n / 2 + 1, realWork!false(plan));
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N / 2 + 1 nonnegative bins, preserved.
-        output = Exactly N normalized real samples. Disjoint from input.
-        W = Inferred mutable complex array type or typeof(null).
-        workspace = Disjoint workspace of at least irfftWorkspaceLength!T(N)
-            complex elements. Holds temporary coefficients and scratch.
-    Returns: `void` for irfftInto. tryIrfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Uses caller-provided storage.
-    Throws: irfftInto throws `FftException` on validation failure.
+/++
+Reconstruct real samples in an existing buffer from the half spectrum.
+
+This one-off call computes its own coefficients. Supply the temporary
+storage explicitly. The output length determines the original sample count.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N / 2 + 1 nonnegative bins, preserved.
+    output = Exactly N normalized real samples. Disjoint from input.
+    W = Inferred mutable complex array type or typeof(null).
+    workspace = Disjoint workspace of at least irfftWorkspaceLength!T(N)
+        complex elements. Holds temporary coefficients and scratch.
+Returns: `irfftInto` returns `void`. `tryIrfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `irfftInto` throws `FftException` on validation failure.
 +/
 void irfftInto(T, W)(scope const(Complex!T)[] input, scope T[] output,
     scope auto ref W workspace) @safe pure
@@ -3047,14 +3375,21 @@ FftStatus tryIrfftInto(T, W)(scope const(Complex!T)[] input, scope T[] output,
     return FftStatus.success;
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N / 2 + 1 nonnegative bins, preserved.
-        output = Exactly N normalized real samples. Disjoint from input.
-    Returns: `void` for irfftInto. tryIrfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Allocates GC workspace when needed.
-    Throws: irfftInto throws `FftException` on validation failure.
+/++
+Reconstruct real samples in an existing buffer from the half spectrum.
+
+This one-off call computes its own coefficients. The GC supplies temporary
+storage when needed. The output length determines the
+original sample count.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N / 2 + 1 nonnegative bins, preserved.
+    output = Exactly N normalized real samples. Disjoint from input.
+Returns: `irfftInto` returns `void`. `tryIrfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `irfftInto` throws `FftException` on validation failure.
 +/
 void irfftInto(T)(scope const(Complex!T)[] input, scope T[] output) @safe pure
     if (scalar!T)
@@ -3072,20 +3407,29 @@ FftStatus tryIrfftInto(T)(scope const(Complex!T)[] input, scope T[] output) @saf
     return tryIrfftInto(input, output, workspace!T(count));
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared real or complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N / 2 + 1 nonnegative bins, preserved.
-        output = Destination for N normalized real samples. Disjoint from input.
-        W = Inferred mutable complex array type or typeof(null).
-        scratch = Disjoint complex workspace of at least scratchLength on
-            a real plan or realScratchLength on a complex plan.
-            Pass null for zero available elements.
-    Returns: `void` for irfftInto. tryIrfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Uses caller-provided storage.
-    Throws: irfftInto throws `FftException` on validation failure.
+/++
+Reconstruct real samples in an existing buffer from the half spectrum.
+
+Reuse the plan's coefficients. Supply the temporary storage explicitly.
+The output must contain exactly `plan.length` real samples.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared real or complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N / 2 + 1 nonnegative bins, preserved.
+    output = Destination for N normalized real samples. Disjoint from input.
+    W = Inferred mutable complex array type or typeof(null).
+    scratch = Disjoint complex workspace of at least scratchLength on
+        a real plan or realScratchLength on a complex plan.
+        Pass null for zero available elements.
+Returns: `irfftInto` returns `void`. `tryIrfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `irfftInto` throws `FftException` on validation failure.
+    Both calls propagate external kernel exceptions. The real adapter
+    runs the kernel in scratch and copies the result to the destination
+    only after the kernel succeeds.
 +/
 void irfftInto(P, T, W)(ref const P plan, scope const(Complex!T)[] input,
     scope T[] output, scope auto ref W scratch)
@@ -3121,16 +3465,25 @@ FftStatus tryIrfftInto(P, T, W)(ref const P plan, scope const(Complex!T)[] input
     return FftStatus.success;
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared real or complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N / 2 + 1 nonnegative bins, preserved.
-        output = Destination for N normalized real samples. Disjoint from input.
-    Returns: `void` for irfftInto. tryIrfftInto returns
-        `FftStatus.success` or a failure code without modifying the destination.
-        Allocates GC workspace when needed.
-    Throws: irfftInto throws `FftException` on validation failure.
+/++
+Reconstruct real samples in an existing buffer from the half spectrum.
+
+Reuse the plan's coefficients. The GC supplies temporary storage when
+needed. The output must contain exactly `plan.length` real samples.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared real or complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N / 2 + 1 nonnegative bins, preserved.
+    output = Destination for N normalized real samples. Disjoint from input.
+Returns: `irfftInto` returns `void`. `tryIrfftInto` returns `FftStatus.success`
+    after writing the output. On validation failure it returns a failure
+    code and leaves the destination unchanged.
+Throws: `irfftInto` throws `FftException` on validation failure.
+    Both calls propagate external kernel exceptions. The real adapter
+    runs the kernel in scratch and copies the result to the destination
+    only after the kernel succeeds.
 +/
 void irfftInto(P, T)(ref const P plan, scope const(Complex!T)[] input,
     scope T[] output)
@@ -3150,15 +3503,24 @@ FftStatus tryIrfftInto(P, T)(ref const P plan, scope const(Complex!T)[] input,
     return tryIrfftInto(plan, input, output, workspace!T(realWork!true(plan)));
 }
 
-/++ Params:
-        T = float, double or real.
-        P = Prepared real or complex plan type.
-        plan = Plan for N samples. Its coefficients are reused.
-        input = N / 2 + 1 nonnegative bins, preserved.
-    Returns: New GC array containing N normalized real samples.
-        tryIrfft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: irfft throws FftException for an invalid plan or input length.
+/++
+Reconstruct the real signal from its nonnegative frequencies with a prepared
+plan.
+
+The result is a new garbage-collected array. The inverse divides by the
+original sample count. It ignores the imaginary part of the DC bin and, for
+even lengths, the Nyquist bin.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    P = Prepared real or complex plan type.
+    plan = Plan for N samples. Its coefficients are reused.
+    input = N / 2 + 1 nonnegative bins, preserved.
+Returns: `T[]` containing N normalized real samples.
+    tryIrfft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: irfft throws FftException for an invalid plan or input length.
+    Both calls propagate exceptions from an external kernel.
 +/
 T[] irfft(P, T)(ref const P plan, scope const(Complex!T)[] input)
     if (realCapable!(P, T))
@@ -3173,18 +3535,27 @@ FftResult!(T[]) tryIrfft(P, T)(ref const P plan, scope const(Complex!T)[] input)
     return dynamicResult!(tryIrfftInto, T)(plan, input, plan.length / 2 + 1, plan.length);
 }
 
-/++ Params:
-        P = Prepared real or complex plan type.
-        T = float, double or real.
-        N = Original positive sample count supplied explicitly to resolve parity.
-        M = Inferred bin count, exactly N / 2 + 1.
-        plan = Reusable plan for exactly N samples.
-        input = Preserved half spectrum.
-    Returns: Static array of N normalized samples.
-        Scratch above 32 KiB uses the GC.
-        tryIrfft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: irfft throws FftException if the plan length differs from N.
+/++
+Reconstruct the real signal from its nonnegative frequencies with a prepared
+plan.
+
+The result has a fixed length known at compile time. The inverse divides by
+the original sample count. It ignores the imaginary part of the DC bin and,
+for even lengths, the Nyquist bin.
+
+Params:
+    P = Prepared real or complex plan type.
+    T = Sample component type (`float`, `double` or `real`).
+    N = Original positive sample count supplied explicitly to resolve parity.
+    M = Inferred bin count, exactly N / 2 + 1.
+    plan = Reusable plan for exactly N samples.
+    input = Preserved half spectrum.
+Returns: `T[N]` containing N normalized samples.
+    Scratch above 32 KiB uses the GC.
+    tryIrfft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: irfft throws FftException if the plan length differs from N.
+    Both calls propagate exceptions from an external kernel.
 +/
 auto irfft(size_t N, P, T, size_t M)(ref const P plan, scope auto ref const(Complex!T)[M] input)
     if (realCapable!(P, T) && N > 0 && M == N / 2 + 1)
@@ -3203,14 +3574,21 @@ FftResult!(T[N]) tryIrfft(size_t N, P, T, size_t M)(ref const P plan, scope auto
     return result;
 }
 
-/++ Params:
-        T = float, double or real.
-        input = N / 2 + 1 nonnegative bins, preserved.
-        n = Original positive real sample count N.
-    Returns: New GC array containing N normalized real samples.
-        tryIrfft returns the same result in an FftResult, or a failure status
-        with the default value for the result type.
-    Throws: irfft throws FftException for unsupported or inconsistent lengths.
+/++
+Reconstruct the real signal from its nonnegative frequencies.
+
+The result is a new garbage-collected array. The inverse divides by the
+original sample count. It ignores the imaginary part of the DC bin and, for
+even lengths, the Nyquist bin.
+
+Params:
+    T = Sample component type (`float`, `double` or `real`).
+    input = N / 2 + 1 nonnegative bins, preserved.
+    n = Original positive real sample count N.
+Returns: `T[]` containing N normalized real samples.
+    tryIrfft returns the same result in an FftResult, or a failure status
+    with the default value for the result type.
+Throws: irfft throws FftException for unsupported or inconsistent lengths.
 +/
 T[] irfft(T)(scope const(Complex!T)[] input, size_t n) @safe
     if (scalar!T)
@@ -3230,16 +3608,23 @@ FftResult!(T[]) tryIrfft(T)(scope const(Complex!T)[] input, size_t n) @safe pure
     return tryIrfft(plan, input);
 }
 
-/++ Params:
-        N = Original positive real length, supplied explicitly to resolve parity.
-        T = float, double or real.
-        M = Inferred number of bins, exactly N / 2 + 1.
-        input = Preserved half spectrum. Imaginary DC and even-length Nyquist
-            components are ignored.
-    Returns: A static array of N normalized real samples.
-        Temporary storage above 32 KiB uses the GC.
-        tryIrfft wraps the array in an FftResult with FftStatus.success.
-        Unsupported lengths are rejected at compile time.
+/++
+Reconstruct the real signal from its nonnegative frequencies.
+
+The result has a fixed length known at compile time. The inverse divides by
+the original sample count. It ignores the imaginary part of the DC bin and,
+for even lengths, the Nyquist bin.
+
+Params:
+    N = Original positive real length, supplied explicitly to resolve parity.
+    T = Sample component type (`float`, `double` or `real`).
+    M = Inferred number of bins, exactly N / 2 + 1.
+    input = Preserved half spectrum. Imaginary DC and even-length Nyquist
+        components are ignored.
+Returns: `T[N]` containing N normalized real samples.
+    Temporary storage above 32 KiB uses the GC.
+    tryIrfft wraps the array in an FftResult with FftStatus.success.
+    Unsupported lengths are rejected at compile time.
 +/
 auto irfft(size_t N, T, size_t M)(scope auto ref const(Complex!T)[M] input) @safe pure nothrow
     if (scalar!T && N > 0 && M == N / 2 + 1)
@@ -3271,19 +3656,25 @@ FftResult!(T[N]) tryIrfft(size_t N, T, size_t M)(scope auto ref const(Complex!T)
     foreach (i, x; back) assert(abs(x - signal[i]) < 1e-12);
 }
 
-/++ Params:
-        A = Phobos-compatible allocator type.
-        T = float, double or real.
-        allocator = Supplies both output and temporary storage. Keep it alive
-            until the returned array has been disposed with the same allocator.
-        input = Preserved N / 2 + 1 nonnegative bins.
-        n = Original positive real sample count N.
-    Returns: Native array of N normalized real samples. Dispose it with allocator.
-        tryMakeIrfft returns an FftResult with that array or a failure status and null.
-        Short result and workspace allocations report insufficientStorage and
-        insufficientWorkspace respectively. Temporary storage is released before return.
-    Throws: makeIrfft throws FftException for invalid arguments or short allocations.
-        Both variants propagate exceptions from allocator.
+/++
+Reconstruct the real signal from its nonnegative frequencies.
+
+The inverse divides by the original sample count. It ignores the imaginary
+part of the DC bin and, for even lengths, the Nyquist bin.
+
+Params:
+    A = Phobos-compatible allocator type.
+    T = Sample component type (`float`, `double` or `real`).
+    allocator = Supplies both output and temporary storage. Keep it alive
+        until the returned array has been disposed with the same allocator.
+    input = Preserved N / 2 + 1 nonnegative bins.
+    n = Original positive real sample count N.
+Returns: Native array of N normalized real samples. Dispose it with allocator.
+    tryMakeIrfft returns an FftResult with that array or a failure status and null.
+    Short result and workspace allocations report insufficientStorage and
+    insufficientWorkspace respectively. Temporary storage is released before return.
+Throws: makeIrfft throws FftException for invalid arguments or short allocations.
+    Both variants propagate exceptions from allocator.
 +/
 T[] makeIrfft(A, T)(ref A allocator, scope const(Complex!T)[] input, size_t n)
     if (scalar!T)
@@ -3301,20 +3692,27 @@ FftResult!(T[]) tryMakeIrfft(A, T)(ref A allocator, scope const(Complex!T)[] inp
     return allocateTransform!(tryIrfftInto, T, Complex!T, T)(allocator, input, n, count);
 }
 
-/++ Params:
-        P = Prepared real or complex plan type.
-        plan = Reusable plan for the original sample count.
-        A = Phobos-compatible allocator type.
-        T = float, double or real.
-        allocator = Supplies both output and temporary storage. Keep it alive
-            until the returned array has been disposed with the same allocator.
-        input = Preserved N / 2 + 1 nonnegative bins.
-    Returns: Native array of N normalized real samples. Dispose it with allocator.
-        tryMakeIrfft returns an FftResult with that array or a failure status and null.
-        Short result and workspace allocations report insufficientStorage and
-        insufficientWorkspace respectively. Temporary storage is released before return.
-    Throws: makeIrfft throws FftException for invalid arguments or short allocations.
-        Both variants propagate exceptions from allocator.
+/++
+Reconstruct the real signal from its nonnegative frequencies with a prepared
+plan.
+
+The inverse divides by the original sample count. It ignores the imaginary
+part of the DC bin and, for even lengths, the Nyquist bin.
+
+Params:
+    P = Prepared real or complex plan type.
+    plan = Reusable plan for the original sample count.
+    A = Phobos-compatible allocator type.
+    T = Sample component type (`float`, `double` or `real`).
+    allocator = Supplies both output and temporary storage. Keep it alive
+        until the returned array has been disposed with the same allocator.
+    input = Preserved N / 2 + 1 nonnegative bins.
+Returns: Native array of N normalized real samples. Dispose it with allocator.
+    tryMakeIrfft returns an FftResult with that array or a failure status and null.
+    Short result and workspace allocations report insufficientStorage and
+    insufficientWorkspace respectively. Temporary storage is released before return.
+Throws: makeIrfft throws FftException for invalid arguments or short allocations.
+    Both calls propagate exceptions from the allocator or external kernel.
 +/
 T[] makeIrfft(P, A, T)(ref const P plan, ref A allocator,
     scope const(Complex!T)[] input)
