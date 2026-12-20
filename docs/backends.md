@@ -17,6 +17,45 @@ The real adapter uses a full-length complex transform and returns the same half 
 
 ## Implement a kernel
 
+This minimal kernel supports exactly two complex samples. At length two, the unscaled forward and inverse sums are identical. The plan divides the inverse by two. The kernel requires separate input and output buffers.
+
+```d
+import dfft;
+
+struct TwoPoint
+{
+    enum inPlace = false;
+
+    static bool supports(size_t n) @safe pure nothrow @nogc
+    {
+        return n == 2;
+    }
+
+    this(size_t n) @safe pure nothrow @nogc
+    {
+        assert(supports(n));
+    }
+
+    void execute(bool inverse)(scope const(Sample)[] input, scope Sample[] output)
+        const @safe pure nothrow @nogc
+    {
+        output[0] = input[0] + input[1];
+        output[1] = input[0] - input[1];
+    }
+}
+
+void main() @safe
+{
+    auto plan = FftComplexPlan!(double, TwoPoint)(2);
+    Sample[2] x = [Sample(3, 0), Sample(1, 0)];
+    auto bins = plan.fft(x);
+    assert(bins[0] == Sample(4, 0) && bins[1] == Sample(2, 0));
+    assert(plan.ifft(bins) == x);
+}
+```
+
+### Kernel contract
+
 Choose a kernel that supports the plan's scalar type. For `real`, verify that the external library's precision, storage size and alignment match the D type before passing buffers across a language boundary.
 
 Provide a type with the following members for `Z = Complex!T`.
@@ -28,7 +67,7 @@ Provide a type with the following members for `Z = Complex!T`.
 
 ### Error handling
 
-The kernel borrows both length-N slices only for the duration of the call. Returning normally means the transform succeeded. Check foreign status codes inside the kernel and throw on failure. dfft rejects non-void execution methods at compile time. A `try` call reports dfft validation failures before execution. Backend exceptions propagate and a failing kernel may already have written to its destination.
+The kernel borrows both length-N slices only for the duration of the call. Returning normally means the transform succeeded. Check foreign status codes inside the kernel and throw on failure. dfft rejects non-void execution methods at compile time. A `try` call reports dfft validation failures before execution. Backend exceptions propagate. For complex transforms, the kernel may have partially overwritten the caller's destination. For real transforms, it writes to scratch. The adapter copies the result to the destination only after the kernel succeeds.
 
 ### Storage and ownership
 

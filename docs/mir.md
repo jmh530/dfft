@@ -50,7 +50,11 @@ Use the `rc` functions when the result should own its storage through reference 
 | `rcRfft(x)` | `plan.rcRfft(x)` | `RCArray!(Complex!T)` of `n / 2 + 1` complex bins |
 | `rcIrfft(bins, n)` | `plan.rcIrfft(bins)` | `RCArray!T` of `n` real samples |
 
-Use `tryRcFft`, `tryRcIfft`, `tryRcRfft` or `tryRcIrfft` for `nothrow @nogc` code. Each returns an `FftResult` containing a status and an `RCArray`. Check the status before using the owner. Mir allocation errors still propagate. Both families use reference counting for the result and temporary storage. For repeated calls without allocation, reuse buffers with the explicit-workspace `try` operations above.
+Use `tryRcFft`, `tryRcIfft`, `tryRcRfft` or `tryRcIrfft` to check validation failures explicitly. Each returns an `FftResult` containing a status and an `RCArray`. Check the status before using the owner.
+
+The native one-off `tryRc` calls are `nothrow @nogc`. They still allocate reference-counted storage for the result and any temporary buffers. Mir allocation errors can still propagate. To avoid allocations in a loop, reuse a native plan and provide both buffers, as in `plan.tryRfftInto(x, bins, scratch)`.
+
+For prepared calls, the plan and its kernel determine the execution attributes. An [external kernel](backends.md) may allocate internally or throw even when you use a `try` call. A complex transform can leave the destination partially written. For real transforms, the adapter runs the kernel in scratch and copies the result to the destination only after success.
 
 ### Round trip from a Mir slice
 

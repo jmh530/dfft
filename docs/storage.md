@@ -2,6 +2,16 @@
 
 [Back to dfft](../README.md) · [Result types](#choose-the-result-and-workspace) · [Storage requirements](#query-storage-requirements) · [Allocation options](#choose-how-to-allocate)
 
+## What storage do I need?
+
+Start with three questions.
+
+1. **Where does the result go?** Use `rfft(x)` to get a new spectrum or `rfftInto(x, bins)` to fill an existing array.
+2. **What can I reuse?** A plan keeps the coefficient tables for a particular length. You can also reuse the output and scratch buffers between calls.
+3. **What can the next call overwrite?** Read or save the output before reusing its buffer. Scratch holds intermediate values that you can discard immediately. Keep the coefficient tables unchanged.
+
+For example, a native `FftRealPlan!double(8)` needs five `Sample` values for the spectrum. The forward transform needs no scratch. The inverse needs four more `Sample` values for scratch, separate from the spectrum and the eight real samples.
+
 ## Reuse buffers across frames
 
 If you process many signals of the same length, create a plan once. It stores the coefficients used by the FFT. Allocate the output and a temporary buffer (scratch) once too. The loop below transforms three signals without allocating again.
@@ -37,7 +47,7 @@ For a forward-only loop, use `plan.forwardScratchLength`. The [workspace table](
 
 A [complex plan](../examples/general.d) can also reuse its full-length coefficients for real data. Use `plan.realBins` and `plan.realScratchLength` for both real operations on this plan. Its `plan.bins` always equals the full complex length.
 
-For eight real samples, a real plan needs zero scratch elements for the forward transform and four for the inverse. A complex plan needs eight for either real transform, even though its complex transforms need zero.
+For the same eight real samples, a native complex plan needs eight scratch elements for either real transform, even though its complex transforms need none.
 
 ```d
 import dfft;
@@ -89,7 +99,7 @@ Copies of GC plans share read-only coefficients. Custom plans follow the table o
 | Existing destination | `rfftInto(x, bins)` | `plan.rfftInto(x, bins)` |
 | All temporary storage supplied | `rfftInto(x, bins, work)` | `plan.rfftInto(x, bins, scratch)` |
 
-The same forms exist for `fft`, `ifft` and `irfft`. For an allocating real inverse, use `irfft(bins, n)` or `plan.irfft(bins)`. The plan knows the original length. For `irfftInto`, the output length specifies the sample count.
+The same forms exist for `fft`, `ifft` and `irfft`. For an allocating real inverse, use `irfft(bins, n)` or `plan.irfft(bins)`. The plan knows the original length. For `irfftInto(bins, output)`, the output length specifies the sample count. For `plan.irfftInto(bins, output)`, it must equal `plan.length`.
 
 With `double[8] x`, both `rfft(x)` and `plan.rfft(x)` return `Sample[5]`. A dynamic array or a slice of a fixed array produces `Sample[]`. If `x` is already dynamic, just pass `x`. The complex transforms `fft` and `ifft` follow the same rule and keep the input length.
 
