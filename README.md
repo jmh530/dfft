@@ -2,7 +2,7 @@
 
 dfft computes one-dimensional fast Fourier transforms in D using only Phobos. It supports real and complex signals of any positive length, including prime lengths, provided the data and workspace fit in memory. Choose `float`, `double` or `real` for the precision of each component.
 
-**v0.3.0 is in development.** [Migrating from v0.2.0](CHANGELOG.md#migrating-from-v020)
+This guide covers the v0.3.0 API. [Upgrading from v0.2.0?](CHANGELOG.md#migrating-from-v020)
 
 ## Get started
 
@@ -14,7 +14,7 @@ cd dfft
 dmd -i -Isource -run examples/basic.d
 ```
 
-If your DUB project is next to the `dfft` directory, add `"dfft": {"path": "../dfft"}` to the `dependencies` object in your project's `dub.json`.
+To use dfft in a DUB project, add `"dfft": "~>0.3.0"` to the `dependencies` object in your project's `dub.json`. For a local checkout next to your project, use `"dfft": {"path": "../dfft"}`.
 
 ## Transform a real signal
 
