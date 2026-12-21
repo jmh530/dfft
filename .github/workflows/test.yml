@@ -45,3 +45,7 @@ jobs:
           persist-credentials: false
       - name: Test Mir buffers, ownership and documentation
         run: '& $env:DC -run tests/run.d --mir build/mir-algorithm/source build/mir-core/source $env:DC'
+      - name: Test Markdown parsing
+        run: '& $env:DC -unittest -run tests/docs.d'
+      - name: Check Ddoc, local links and Markdown examples
+        run: '& $env:DC -run tests/docs.d build/mir-algorithm/source build/mir-core/source $env:DC'
