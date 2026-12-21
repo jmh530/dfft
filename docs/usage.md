@@ -4,6 +4,18 @@
 
 If you have a real signal and want to see its frequency content, start with `auto bins = rfft(samples);`. Keep the sample count if you want to recover the signal. When you start processing many signals of the same length, create a plan once.
 
+## FFT terminology
+
+| Term | Meaning |
+| --- | --- |
+| Sample | One value of the input signal, such as a voltage reading. |
+| Bin | One complex value in the spectrum. Its magnitude and phase describe a frequency component. |
+| DC component | The zero-frequency bin, `bins[0]`. For a real signal, its real part is the sum of the samples. Divide by the sample count to get the mean. |
+| Plan | An object you can reuse to transform signals of the same length. |
+| Coefficient tables | Values calculated during setup and reused by the FFT. |
+| Scratch | Temporary storage that a transform may overwrite on each call. |
+| Workspace | The space you supply for a computation. For a one-off native transform it holds tables and scratch. A native plan already owns the tables, so you supply only scratch. |
+
 ## Which approach fits my application?
 
 The table uses real samples `x`. Follow a link for a working example.

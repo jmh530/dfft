@@ -9,6 +9,10 @@ Fixed-length complex transforms in natural order. Execution borrows
 contiguous slices only for the call. Both directions use unscaled sums.
 The adapter applies inverse normalization. Kernels wrapping a fallible
 library must check its result and throw on failure.
+
+In the signatures below, `Z` means `Complex!T` and `n` is the plan length.
+Buffer sizes and overlap are preconditions checked by D contracts. Use the
+plans in `dfft` for validation that also runs in release builds.
 Params:
     T = float, double or real.
     Backend = Kernel constructed with a supported length. Provide static
@@ -44,19 +48,25 @@ struct BackendPlan(T, Backend)
                 "Backend.unordered must return void and handle backend errors");
     }
 
-    /++ Params:
-            length = Proposed number of complex values.
-        Returns: Whether the size is representable and supported, ignoring available memory.
+    /++
+    Check whether a transform length is supported without allocating a plan.
+
+    Params:
+        length = Proposed number of complex values.
+    Returns: Whether the size is representable and supported, ignoring available memory.
     +/
     static bool supports(size_t length) @safe pure nothrow @nogc
     {
         return length > 0 && length <= size_t.max / Z.sizeof && Backend.supports(length);
     }
 
-    /++ Params:
-            length = Number of complex samples, positive and supported by Backend.
-        Returns: A plan for exactly length samples.
-        Throws: Exception for unsupported lengths or backend initialization failure.
+    /++
+    Create a complex transform plan for a supported length.
+
+    Params:
+        length = Number of complex samples, positive and supported by Backend.
+    Returns: A plan for exactly length samples.
+    Throws: Exception for unsupported lengths or backend initialization failure.
     +/
     this(size_t length)
     {
@@ -65,12 +75,16 @@ struct BackendPlan(T, Backend)
         enforce(accepted, "Unsupported complex FFT length");
     }
 
-    /++ Params:
-            length = Proposed number of complex samples.
-            accepted = Set to true if the backend supports length.
-        Returns: A plan for length samples if accepted, otherwise a
-            zero-length plan without invoking the kernel constructor.
-        Throws: Exceptions from the backend constructor propagate.
+    /++
+    Initialize a backend plan and report whether the kernel accepts the
+    length.
+
+    Params:
+        length = Proposed number of complex samples.
+        accepted = Set to true if the backend supports length.
+    Returns: A plan for length samples if accepted, otherwise a
+        zero-length plan without invoking the kernel constructor.
+    Throws: Exceptions from the backend constructor propagate.
     +/
     this(size_t length, out bool accepted)
     {
@@ -96,10 +110,14 @@ struct BackendPlan(T, Backend)
         foreach (ref z; x) z *= scale;
     }
 
-    /++ Params:
-            input = Exactly n samples in natural order, preserved.
-            output = Disjoint n-element destination for the unscaled negative-exponent DFT.
-        Returns: No value. The caller retains both slices.
+    /++
+    Compute an unscaled complex spectrum in a separate buffer.
+
+    Params:
+        input = Exactly n samples in natural order, preserved.
+        output = Disjoint n-element destination for the unscaled negative-exponent DFT.
+    Returns: No value. The caller retains both slices.
+    Throws: Kernel exceptions propagate. The output may be partially written.
     +/
     auto forward(scope const(Z)[] input, scope Z[] output) const
     in (n && input.length == n && output.length == n)
@@ -110,9 +128,13 @@ struct BackendPlan(T, Backend)
 
     static if (inPlace)
     {
-        /++ Params:
-                buffer = Exactly n values overwritten by the unscaled negative-exponent DFT in natural order.
-            Returns: No value. The caller retains the buffer.
+        /++
+        Compute an unscaled complex spectrum in place.
+
+        Params:
+            buffer = Exactly n values overwritten by the unscaled negative-exponent DFT in natural order.
+        Returns: No value. The caller retains the buffer.
+        Throws: Kernel exceptions propagate. The output may be partially written.
         +/
         auto forward(scope Z[] buffer) const
         in (n && buffer.length == n)
@@ -122,10 +144,15 @@ struct BackendPlan(T, Backend)
         }
     }
 
-    /++ Params:
-            input = Exactly n bins in natural order, preserved.
-            output = Disjoint n-element destination for the positive-exponent inverse divided by n.
-        Returns: No value. The caller retains both slices.
+    /++
+    Reconstruct the complex signal and divide by its length in a separate
+    buffer.
+
+    Params:
+        input = Exactly n bins in natural order, preserved.
+        output = Disjoint n-element destination for the positive-exponent inverse divided by n.
+    Returns: No value. The caller retains both slices.
+    Throws: Kernel exceptions propagate. The output may be partially written.
     +/
     auto inverse(scope const(Z)[] input, scope Z[] output) const
     in (n && input.length == n && output.length == n)
@@ -137,9 +164,13 @@ struct BackendPlan(T, Backend)
 
     static if (inPlace)
     {
-        /++ Params:
-                buffer = Exactly n values overwritten by the positive-exponent inverse divided by n in natural order.
-            Returns: No value. The caller retains the buffer.
+        /++
+        Reconstruct the complex signal and divide by its length in place.
+
+        Params:
+            buffer = Exactly n values overwritten by the positive-exponent inverse divided by n in natural order.
+        Returns: No value. The caller retains the buffer.
+        Throws: Kernel exceptions propagate. The output may be partially written.
         +/
         auto inverse(scope Z[] buffer) const
         in (n && buffer.length == n)
@@ -152,10 +183,14 @@ struct BackendPlan(T, Backend)
 
     static if (hasUnordered)
     {
-        /++ Params:
-                buffer = n samples replaced by the unscaled DFT in plan-specific order.
-                    Only combine corresponding bins from the same plan.
-            Returns: No value. Use inverseUnordered for reconstruction.
+        /++
+        Compute a complex spectrum in the kernel's private bin order.
+
+        Params:
+            buffer = n samples replaced by the unscaled DFT in plan-specific order.
+                Only combine corresponding bins from the same plan.
+        Returns: No value. Use inverseUnordered for reconstruction.
+        Throws: Kernel exceptions propagate. The output may be partially written.
         +/
         auto forwardUnordered(scope Z[] buffer) const
         in (n && buffer.length == n)
@@ -163,10 +198,14 @@ struct BackendPlan(T, Backend)
             kernel.unordered!false(buffer);
         }
 
-        /++ Params:
-                buffer = n bins in forwardUnordered order, replaced by natural-order
-                    time samples scaled by 1/n after the inverse sum.
-            Returns: No value.
+        /++
+        Reconstruct normalized samples from the kernel's private bin order.
+
+        Params:
+            buffer = n bins in forwardUnordered order, replaced by natural-order
+                time samples scaled by 1/n after the inverse sum.
+        Returns: No value.
+        Throws: Kernel exceptions propagate. The output may be partially written.
         +/
         auto inverseUnordered(scope Z[] buffer) const
         in (n && buffer.length == n)

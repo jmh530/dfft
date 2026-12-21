@@ -11,7 +11,11 @@ For native transforms, choose the call that fits your error handling.
 | An existing destination | `plan.rfftInto(x, bins, scratch)` | Throws `FftException` |
 | An existing destination and a status | `plan.tryRfftInto(x, bins, scratch)` | Returns an `FftStatus` |
 
-A `try` call can still propagate exceptions from an external kernel, allocator or table owner. See the [full list of checks](#check-for-errors) for setup and workspace queries.
+When dfft rejects a buffer or length, it leaves the destination unchanged. For example, if `plan.tryRfftInto` returns `FftStatus.insufficientWorkspace`, you can supply more scratch and retry.
+
+Both ordinary and `try` calls propagate external kernel exceptions. For complex transforms, the kernel may have partially overwritten the destination, including the original samples for an in-place transform. The real adapter runs the kernel in scratch and copies the result to the destination only after the kernel succeeds.
+
+Exceptions from allocators and table owners also propagate. See the [full list of checks](#check-for-errors) for setup and workspace queries.
 
 ## Create a plan
 
