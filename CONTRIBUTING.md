@@ -32,6 +32,21 @@ The comparison checks every real and complex forward bin and the normalized roun
 
 The unit tests check that initializing caller-owned tables and reusing plans and specifications leave the current thread's GC allocation count unchanged. This counter excludes C heap allocations. The [allocator example](examples/allocators.d) also exhausts a small region during setup and verifies that a subsequent transform can reuse the space.
 
+## Check the documentation
+
+Run the [documentation checks](tests/docs.d) from the repository root. The first command tests the Markdown parser. The second checks the documentation using the same Mir source directories and compilers as the Mir suite.
+
+```sh
+dmd -unittest -run tests/docs.d
+dmd -run tests/docs.d ../mir-algorithm/source ../mir-core/source dmd ldc2
+```
+
+The runner generates HTML for all three modules under `build/docs/` with warnings treated as errors. It checks links to sections within each generated page and local inline links in the README, changelog, contributing guide and Markdown guides under `docs/`. Use relative paths and plain headings for local links. External URLs are skipped.
+
+Each fenced block marked `d` in these Markdown files must be a complete program. Use at least three backticks or tildes and close the block with the same character repeated at least as many times. Mark fragments that readers cannot run on their own as `text`.
+
+The runner compiles and runs each program with DIP1000 enabled and prints the source file and opening fence line. Only examples in [the Mir guide](docs/mir.md) receive the Mir import paths, so native examples can be checked independently of those dependencies.
+
 ## Project origins
 
 Codex generated the standalone implementation under the direction of [John Michael Hall](https://github.com/jmh530). Contributors license their original dfft contributions under [BSD-3-Clause](LICENSE) to the extent they hold copyright in them. The extracted FFT kernel retains the CmdStanD contributors’ copyright notice.
