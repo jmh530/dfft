@@ -12,6 +12,11 @@ When an investigation uncovers a bug, add a focused regression test in `tests/` 
 
 Run `dub build` and `dub test` for a quick check of the native package.
 
+Run these commands from [tests/dub-consumer](tests/dub-consumer/dub.json) to check how applications use the local checkout as a DUB dependency.
+
+- `dub run --config=native --skip-registry=all` builds and runs the [backend example](examples/backend.d) without Mir.
+- `dub run --config=mir --skip-registry=all` runs the [reference-counted result tests](tests/mir_results.d) through `dfft.mir`. Place the mir-algorithm and mir-core checkouts in `build/mir-algorithm` and `build/mir-core` under the repository root first. The compiler builds the imported Mir modules from these sources. DUB builds dfft separately.
+
 From the repository root, pass one or more compiler names or quoted executable paths to the [test runner](tests/run.d). For example, with both compilers on PATH run
 
 ```sh

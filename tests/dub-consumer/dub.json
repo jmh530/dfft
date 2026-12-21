@@ -1,0 +1,23 @@
+{
+    "name": "dfft-consumer",
+    "targetType": "executable",
+    "targetPath": "../../build",
+    "dependencies": {
+        "dfft": {"path": "../.."}
+    },
+    "configurations": [
+        {
+            "name": "native",
+            "sourceFiles": ["../../examples/backend.d"]
+        },
+        {
+            "name": "mir",
+            "sourceFiles": ["../mir_results.d"],
+            "importPaths": [
+                "../../build/mir-algorithm/source",
+                "../../build/mir-core/source"
+            ],
+            "dflags": ["-i=mir"]
+        }
+    ]
+}
