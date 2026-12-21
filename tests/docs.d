@@ -185,9 +185,9 @@ int main(string[] args)
     {
         auto flags = [dc, "-Isource"];
         auto mir = ["-I" ~ args[1], "-I" ~ args[2]];
-        auto modules = ["dfft", "dfft_backend", "dfft_mir"];
+        auto modules = ["package", "backend", "mir"];
         auto command = flags ~ mir ~ ["-w", "-D", "-Dd" ~ output, "-o-"];
-        foreach (name; modules) command ~= "source/" ~ name ~ ".d";
+        foreach (name; modules) command ~= "source/dfft/" ~ name ~ ".d";
         if (wait(spawnProcess(command))) return 1;
         foreach (name; modules)
             if (!checkReference(buildPath(output, name ~ ".html"))) return 1;

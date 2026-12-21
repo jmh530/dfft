@@ -29,6 +29,9 @@ jobs:
         run: dub build --skip-registry=all "--compiler=$env:DC"
       - name: Test the native package without registry access
         run: dub test --skip-registry=all "--compiler=$env:DC"
+      - name: Run the backend example as a DUB dependency consumer
+        working-directory: tests/dub-consumer
+        run: dub run --config=native --skip-registry=all "--compiler=$env:DC"
       - name: Run native checks, DFT comparisons and examples
         run: '& $env:DC -run tests/run.d $env:DC'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,6 +46,9 @@ jobs:
           ref: 4397b03a804b0368100e99252016c7b32aa562d1 # v1.7.4
           path: build/mir-core
           persist-credentials: false
+      - name: Test Mir results as a DUB dependency consumer
+        working-directory: tests/dub-consumer
+        run: dub run --config=mir --skip-registry=all "--compiler=$env:DC"
       - name: Test Mir buffers, ownership and documentation
         run: '& $env:DC -run tests/run.d --mir build/mir-algorithm/source build/mir-core/source $env:DC'
       - name: Test Markdown parsing

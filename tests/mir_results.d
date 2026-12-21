@@ -1,7 +1,7 @@
 module mir_results;
 
 import dfft;
-import dfft_mir;
+import dfft.mir;
 import mir.ndslice.allocation : rcslice;
 import mir.rc.array : RCArray;
 import std.complex : abs;

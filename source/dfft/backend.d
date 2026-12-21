@@ -1,5 +1,5 @@
 /// Adapter for external complex FFT kernels.
-module dfft_backend;
+module dfft.backend;
 
 import std.complex : Complex;
 import std.exception : enforce;

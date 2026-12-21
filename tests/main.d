@@ -867,7 +867,7 @@ private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
 // A raw error code must not disappear behind FftStatus.success.
 @safe unittest
 {
-    import dfft_backend : BackendPlan;
+    import dfft.backend : BackendPlan;
 
     static struct Unchecked
     {
@@ -917,7 +917,7 @@ private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
 // The optional backend may support only separate input and output.
 @safe unittest
 {
-    import dfft_backend : BackendPlan;
+    import dfft.backend : BackendPlan;
     static struct PairKernel
     {
         enum inPlace = false;

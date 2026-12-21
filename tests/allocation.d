@@ -587,7 +587,7 @@ private struct TrackedKernel
 
 private void checkBackendLifetime()
 {
-    import dfft_backend : BackendPlan;
+    import dfft.backend : BackendPlan;
     alias K = TrackedKernel;
     alias Low = BackendPlan!(double, K);
     alias C = FftComplexPlan!(double, K);
