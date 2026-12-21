@@ -1,7 +1,7 @@
 /++
 Contiguous Mir buffers and reference-counted FFT results.
 
-Import both dfft and dfft_mir. The overloads below accept a contiguous
+Import both dfft and dfft.mir. The overloads below accept a contiguous
 one-dimensional Mir slice or RCArray. Destination calls can mix these
 with native arrays. At least one of the input, output or workspace
 buffers must be a Mir buffer to select a Mir overload. All buffers
@@ -90,7 +90,7 @@ Omit it to let dfft allocate temporary storage, or pass `null` for zero
 available elements. A backend may allocate or throw even in a `try` call.
 Only validation failures guarantee that the destination is unchanged.
 +/
-module dfft_mir;
+module dfft.mir;
 
 import dfft;
 import std.complex : Complex;
@@ -564,7 +564,7 @@ private template Operations(alias operation, alias tryOperation, alias allocate,
 
 // Ddoc validates Params against the alias itself, which has no parameters.
 // Use explicit parameter tables here to keep documentation builds warning-free.
-// Alias each overload separately so imports of dfft and dfft_mir merge
+// Alias each overload separately so imports of dfft and dfft.mir merge
 // without hiding or duplicating the native operations.
 private alias FftOps = Operations!(dfft.fft, dfft.tryFft, dfft.makeFft,
     dfft.tryMakeFft, dfft.fftInto, dfft.tryFftInto);

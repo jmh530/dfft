@@ -1,7 +1,7 @@
 module mir_buffers;
 
 import dfft;
-import dfft_mir;
+import dfft.mir;
 import mir.ndslice.allocation : rcslice, slice;
 import mir.ndslice.dynamic : strided;
 import mir.rc.array : RCArray;

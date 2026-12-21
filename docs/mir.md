@@ -6,13 +6,13 @@
 
 Use the same scalar type throughout a transform. For example, a vector of `real` samples needs `Complex!real` bins and scratch. The [precision guide](usage.md#choose-a-precision) explains when `real` provides additional precision.
 
-Add `mir-algorithm` to the calling project and import both `dfft` and `dfft_mir`. Pass an `RCArray` or a contiguous one-dimensional Mir slice directly to the one-off and prepared transforms. The adapter borrows the underlying array for the call. Strided views and higher-dimensional slices are unsupported.
+Add `mir-algorithm` to the calling project and import both `dfft` and `dfft.mir`. Pass an `RCArray` or a contiguous one-dimensional Mir slice directly to the one-off and prepared transforms. The adapter borrows the underlying array for the call. Strided views and higher-dimensional slices are unsupported.
 
 The operation determines who owns the result. For Mir inputs, `rfft` returns a native GC array, `makeRfft` returns a native array owned by the supplied allocator, and `rcRfft` returns reference-counted storage. With `rfftInto`, mix native and Mir buffers for input, destination and workspace. The other three transforms follow the same rules.
 
 ```d
 import dfft;
-import dfft_mir;
+import dfft.mir;
 import mir.ndslice.allocation : rcslice;
 import mir.rc.array : RCArray;
 import std.math : abs;
@@ -62,7 +62,7 @@ Pass the result directly to the inverse. For one-off real transforms, keep the o
 
 ```d
 import dfft;
-import dfft_mir;
+import dfft.mir;
 import mir.ndslice.allocation : rcslice;
 import mir.rc.array : RCArray;
 import std.math : abs;
@@ -100,7 +100,7 @@ If you previously relied on a Mir input producing a slice, change `rcRfft(x)[1 .
 
 ```d
 import dfft;
-import dfft_mir;
+import dfft.mir;
 import std.math : abs;
 
 auto withoutDC(scope const(double)[] x) @safe @nogc
@@ -126,7 +126,7 @@ Choose the plan's coefficient storage separately with `tryPrepareFft`. Here the 
 
 ```d
 import dfft;
-import dfft_mir;
+import dfft.mir;
 import mir.rc.array : RCArray;
 import std.math : abs;
 
@@ -157,7 +157,7 @@ Even when the plan stores its coefficients in an RC slice, both results are RCAr
 
 ```d
 import dfft;
-import dfft_mir;
+import dfft.mir;
 import mir.ndslice.allocation : rcslice;
 import mir.rc.array : RCArray;
 import std.complex : Complex, abs;

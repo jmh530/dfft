@@ -37,7 +37,7 @@ private int runMir(string[] args)
         auto optimized = ldc ? ["-O2", "-enable-inlining"] : ["-O", "-inline"];
         if (run(flags ~ optimized ~ ["-run", "tests/mir_buffers.d"])) return 1;
         auto option = ldc ? "--d-version=" : "-version=";
-        if (run(flags ~ [option ~ "dfft_mir_test", "-unittest", "-main", "-run", "source/dfft_mir.d"])) return 1;
+        if (run(flags ~ [option ~ "dfft_mir_test", "-unittest", "-main", "-run", "source/dfft/mir.d"])) return 1;
         writeln(dc, " passed the Mir buffer, ownership and documentation tests.");
     }
     return 0;

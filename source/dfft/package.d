@@ -842,7 +842,7 @@ Select an external complex FFT implementation at compile time.
 
 Params:
     T = float, double or real.
-    Backend = Kernel implementing the dfft_backend.BackendPlan contract.
+    Backend = Kernel implementing the dfft.backend.BackendPlan contract.
 Returns:
     A prepared plan type using Backend for N complex samples. Construct
     with a supported positive length. Use length, bins and scratchLength
@@ -864,7 +864,7 @@ Select an external complex kernel for real transforms at compile time.
 
 Params:
     T = float, double or real.
-    Backend = Kernel implementing the dfft_backend.BackendPlan contract.
+    Backend = Kernel implementing the dfft.backend.BackendPlan contract.
 Returns:
     A prepared plan type for N real samples and N / 2 + 1 complex bins.
     The plan uses a full complex transform in each direction and needs
@@ -884,7 +884,7 @@ template FftRealPlan(T, Backend)
 // remains usable as a standalone file.
 private struct ExternalPlan(T, Backend, bool realOnly)
 {
-    import dfft_backend : BackendPlan;
+    import dfft.backend : BackendPlan;
 
     private alias Z = Complex!T;
     private alias Adapter = BackendPlan!(T, Backend);

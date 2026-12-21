@@ -156,7 +156,7 @@ Choose a column for the transform and a row for the result. Each cell gives the 
 | Phobos allocator | `makeFft` / `tryMakeFft` | `makeIfft` / `tryMakeIfft` | `makeRfft` / `tryMakeRfft` | `makeIrfft` / `tryMakeIrfft` |
 | Mir owner | `rcFft` / `tryRcFft` | `rcIfft` / `tryRcIfft` | `rcRfft` / `tryRcRfft` | `rcIrfft` / `tryRcIrfft` |
 
-Use the same names with a plan. For example, `makeIrfft(allocator, bins, n)` becomes `plan.makeIrfft(allocator, bins)`. Import both `dfft` and `dfft_mir` for Mir buffers or results. A Mir input alone does not select a reference-counted result.
+Use the same names with a plan. For example, `makeIrfft(allocator, bins, n)` becomes `plan.makeIrfft(allocator, bins)`. Import both `dfft` and `dfft.mir` for Mir buffers or results. A Mir input alone does not select a reference-counted result.
 
 **Fixed arrays.** With `double[8] x`, `auto bins = rfft(x);` produces a `Sample[5]`. Use `irfft!8(bins)` or `plan.irfft!8(bins)` for a `double[8]` result. Fixed results can still use the garbage collector for temporary storage above 32 KiB.
 

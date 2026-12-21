@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Migrating from v0.3.0
+
+The optional modules now belong to the `dfft` package. Update imports and qualified names using the table below. The old module names have been removed.
+
+| Use | v0.3.0 | Development version |
+| --- | --- | --- |
+| Native transforms | `import dfft;` | `import dfft;` |
+| Mir buffers and results | `import dfft_mir;` | `import dfft.mir;` |
+| Low-level backend adapter | `import dfft_backend;` | `import dfft.backend;` |
+
+For Mir transforms, keep `import dfft;` alongside `import dfft.mir;`. Applications that select a kernel through `FftRealPlan` or `FftComplexPlan` still need only `import dfft;`.
+
+If you list source files explicitly, replace `source/dfft.d`, `source/dfft_mir.d` and `source/dfft_backend.d` with `source/dfft/package.d`, `source/dfft/mir.d` and `source/dfft/backend.d`, respectively. Keep `source/` as the import directory. Native transforms still work with the single file `source/dfft/package.d` and Phobos.
+
 ## 0.3.0 (2026-12-19)
 
 This release replaces the separate power-of-two and general plans with two plans. Choose one based on your data. If you process a stream of real signals, create `FftRealPlan!double(n)` once and reuse it for each frame. Use `FftComplexPlan!double(n)` when you also need complex transforms.
@@ -17,6 +33,8 @@ This release replaces the separate power-of-two and general plans with two plans
 The [usage guide](docs/usage.md) compares the available calls and shows three ways to transform the same signal.
 
 ### Migrating from v0.2.0
+
+If you're upgrading directly to the development version, follow this guide first, then apply the [module renames for v0.3.0 users](#migrating-from-v030). The examples below use the module names from v0.3.0.
 
 Choose `FftRealPlan!T` for real samples or `FftComplexPlan!T` for complex samples. Both plans select the algorithm from the transform length, including powers of two.
 
