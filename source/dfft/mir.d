@@ -3,11 +3,14 @@ Contiguous Mir buffers and reference-counted FFT results.
 
 Import both dfft and dfft.mir. The overloads below accept a contiguous
 one-dimensional Mir slice or RCArray. Destination calls can mix these
-with native arrays. At least one of the input, output or workspace
-buffers must be a Mir buffer to select a Mir overload. All buffers
-use the same underlying precision, float, double or real.
+with native arrays. All buffers use the same underlying precision,
+float, double or real.
 
 $(H2 Transform calls)
+For the calls in this table, at least one input, output or workspace
+buffer must be a Mir buffer to select a Mir overload. A Mir input alone
+does not give the result reference-counted storage.
+
 $(TABLE
     $(TR $(TH Storage) $(TH Ordinary call) $(TH Status check))
     $(TR $(TD GC)
@@ -68,7 +71,26 @@ order starting at DC. Inverse transforms divide by N. The real inverse
 ignores imaginary components at DC and the even-length Nyquist bin.
 
 $(H2 Reference-counted results)
-All RC transforms return an RCArray, including calls on a prepared plan.
+Use these calls with either native or Mir input to get an `RCArray`.
+The `try` variants return an `FftResult` containing the owner on success.
+
+$(TABLE
+    $(TR $(TH Transform) $(TH Ordinary call) $(TH Status check))
+    $(TR $(TD Complex forward)
+        $(TD $(LINK2 #rcFft,`rcFft(input)`))
+        $(TD $(LINK2 #tryRcFft,`tryRcFft(input)`)))
+    $(TR $(TD Complex inverse)
+        $(TD $(LINK2 #rcIfft,`rcIfft(input)`))
+        $(TD $(LINK2 #tryRcIfft,`tryRcIfft(input)`)))
+    $(TR $(TD Real forward)
+        $(TD $(LINK2 #rcRfft,`rcRfft(input)`))
+        $(TD $(LINK2 #tryRcRfft,`tryRcRfft(input)`)))
+    $(TR $(TD Real inverse)
+        $(TD $(LINK2 #rcIrfft,`rcIrfft(input, n)`))
+        $(TD $(LINK2 #tryRcIrfft,`tryRcIrfft(input, n)`)))
+)
+
+With a prepared plan, use `plan.rcRfft(input)` and `plan.rcIrfft(bins)`.
 Use `bins.asSlice` for a Mir vector that shares ownership. A subview
 such as `bins.asSlice[1 .. $]` retains the allocation. Both operations
 share the original data without copying the elements.

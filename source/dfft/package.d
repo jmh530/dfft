@@ -1,18 +1,107 @@
 /++
 One-dimensional Fourier transforms for real and complex signals.
 
-Use `rfft` and `irfft` for real signals, or `fft` and `ifft` for complex
-signals. For repeated calls, create an `FftRealPlan` or `FftComplexPlan`.
-A bin is a complex frequency component. Bin zero (DC) is the sum of the
-samples. Inverse transforms divide by the sample count.
+For real samples in a `double[]`, use `auto bins = rfft(samples);`
+and recover the signal with `irfft(bins, samples.length)`. Keep the
+original length. Both eight and nine samples produce five bins.
 
-Functions ending in `Into` write to your buffer. A `try` call reports
-validation failures through `FftStatus` or `FftResult`. Check the status
-before reading the output.
+$(H2 Choosing a transform)
+Choose a column for the signal and direction, then a row for the
+result storage. Use a status row to handle validation failures
+without catching $(LINK2 #FftException,`FftException`).
 
-Prepared transforms infer execution attributes from the selected plan.
-With external kernels, backend exceptions propagate even through try calls.
-Only dfft validation failures are guaranteed to leave destinations unchanged.
+$(TABLE
+    $(TR $(TH Result) $(TH Complex forward) $(TH Complex inverse)
+        $(TH Real forward) $(TH Real inverse))
+    $(TR $(TD Native array)
+        $(TD $(LINK2 #fft.3,`fft`))
+        $(TD $(LINK2 #ifft.3,`ifft`))
+        $(TD $(LINK2 #rfft.3,`rfft`))
+        $(TD $(LINK2 #irfft.3,`irfft`)))
+    $(TR $(TD Native array (status))
+        $(TD $(LINK2 #tryFft.3,`tryFft`))
+        $(TD $(LINK2 #tryIfft.3,`tryIfft`))
+        $(TD $(LINK2 #tryRfft.3,`tryRfft`))
+        $(TD $(LINK2 #tryIrfft.3,`tryIrfft`)))
+    $(TR $(TD Existing buffer)
+        $(TD $(LINK2 #fftInto,`fftInto`))
+        $(TD $(LINK2 #ifftInto,`ifftInto`))
+        $(TD $(LINK2 #rfftInto,`rfftInto`))
+        $(TD $(LINK2 #irfftInto,`irfftInto`)))
+    $(TR $(TD Existing buffer (status))
+        $(TD $(LINK2 #tryFftInto,`tryFftInto`))
+        $(TD $(LINK2 #tryIfftInto,`tryIfftInto`))
+        $(TD $(LINK2 #tryRfftInto,`tryRfftInto`))
+        $(TD $(LINK2 #tryIrfftInto,`tryIrfftInto`)))
+    $(TR $(TD Allocator)
+        $(TD $(LINK2 #makeFft,`makeFft`))
+        $(TD $(LINK2 #makeIfft,`makeIfft`))
+        $(TD $(LINK2 #makeRfft,`makeRfft`))
+        $(TD $(LINK2 #makeIrfft,`makeIrfft`)))
+    $(TR $(TD Allocator (status))
+        $(TD $(LINK2 #tryMakeFft,`tryMakeFft`))
+        $(TD $(LINK2 #tryMakeIfft,`tryMakeIfft`))
+        $(TD $(LINK2 #tryMakeRfft,`tryMakeRfft`))
+        $(TD $(LINK2 #tryMakeIrfft,`tryMakeIrfft`)))
+)
+
+Each bin holds one complex frequency component. For `n` samples, a
+complex transform returns `n` bins and a real transform returns
+`n / 2 + 1` bins. Bin zero (DC) is the sum of the samples.
+Inverse transforms divide by `n`. Use $(LINK2 #Sample,`Sample`) for
+a double-precision complex value.
+
+Fixed-size arrays can also produce fixed-size results. For example,
+if `samples` is a `double[8]`, then `auto bins = rfft(samples);` gives
+you a `Sample[5]`. Use `irfft!8(bins)` to recover a `double[8]`.
+
+The `try` calls that write to an existing buffer return
+$(LINK2 #FftStatus,`FftStatus`). The other `try` calls return an
+$(LINK2 #FftResult,`FftResult`). Check the status before reading the
+output. Validation failures leave the destination unchanged.
+Exceptions from allocators and external kernels can still propagate.
+
+$(H2 Reusing a plan)
+For repeated transforms of the same length, create a plan once.
+For example, use `auto plan = FftRealPlan!double(n);` and call
+`plan.rfft(samples)` and `plan.irfft(bins)`. The plan supplies the
+original length. Execution attributes are inferred from the plan.
+Choose `float`, `double` or `real` for the component type `T`.
+
+$(TABLE
+    $(TR $(TH Signal) $(TH Native plan) $(TH Storage requirements) $(TH External kernel))
+    $(TR $(TD Complex)
+        $(TD $(LINK2 #FftComplexPlan.2,`FftComplexPlan!T`))
+        $(TD $(LINK2 #FftComplexSpec,`FftComplexSpec`))
+        $(TD $(LINK2 #FftComplexPlan,`FftComplexPlan!(T, Backend)`)))
+    $(TR $(TD Real)
+        $(TD $(LINK2 #FftRealPlan.2,`FftRealPlan!T`))
+        $(TD $(LINK2 #FftRealSpec,`FftRealSpec`))
+        $(TD $(LINK2 #FftRealPlan,`FftRealPlan!(T, Backend)`)))
+)
+
+To choose the owner of the coefficient tables, obtain a specification
+from the native plan's `requirements(n)` and pass it to
+$(LINK2 #prepareFft,`prepareFft`) or $(LINK2 #tryPrepareFft,`tryPrepareFft`).
+
+$(H2 Sizing workspace)
+For a one-off call, workspace holds both coefficients and scratch.
+Use the original sample count `n` and count storage in `Complex!T`
+elements, even for real signals.
+
+$(TABLE
+    $(TR $(TH Operation) $(TH Workspace length))
+    $(TR $(TD Complex, either direction)
+        $(TD $(LINK2 #fftWorkspaceLength,`fftWorkspaceLength!T(n)`)))
+    $(TR $(TD Real forward)
+        $(TD $(LINK2 #rfftWorkspaceLength,`rfftWorkspaceLength!T(n)`)))
+    $(TR $(TD Real inverse)
+        $(TD $(LINK2 #irfftWorkspaceLength,`irfftWorkspaceLength!T(n)`)))
+)
+
+A native plan already owns its coefficients. For the matching signal
+type, use `plan.forwardScratchLength` for the forward transform or
+`plan.scratchLength` for a buffer large enough for either direction.
 +/
 module dfft;
 
