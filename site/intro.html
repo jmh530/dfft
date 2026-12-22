@@ -1,13 +1,91 @@
-<section class="hero">
+<!-- Styles and drawing adapted from ddoc-site. See ddoc-site-license.txt. -->
+<style>
+.dfft-actions,.dfft-actions a { display:flex; align-items:center; text-decoration:none }
+.dfft-hero { position:relative; padding:14px 0 0; isolation:isolate }
+.dfft-hero>div { width:50%; min-width:380px }
+.dfft-hero canvas { position:absolute; right:-2%; top:0; width:53%; height:100%; z-index:-1 }
+.dfft-hero h1 { font-size:clamp(44px,4.45vw,68px); letter-spacing:-.061em; line-height:1.06; margin-bottom:18px; font-weight:720 }
+.dfft-hero h1 span,.dfft-eyebrow { color:var(--accent) }
+.dfft-hero p:not(.dfft-eyebrow) { font-size:18px; line-height:1.55; max-width:420px; color:var(--muted) }
+.dfft-eyebrow { text-transform:uppercase; font-weight:700; margin:0 0 14px; font-size:12px; letter-spacing:1.7px }
+.dfft-actions { margin-top:25px; gap:12px }
+.dfft-actions a { gap:12px; padding:10px 18px; border-radius:8px; font-size:15px; font-weight:600; color:var(--ink); background:var(--bg); border:1px solid var(--line) }
+.dfft-actions a:first-child { background:#5546df; border-color:#5546df; color:white }
+.dfft-actions a:hover { box-shadow:0 3px 12px #5646db30; border-color:#8679ff }
+@media(max-width:1150px) {
+  .dfft-hero>div { min-width:330px }
+  .dfft-hero p:not(.dfft-eyebrow) { font-size:16px }
+  .dfft-hero canvas { width:49% }
+}
+@media(max-width:920px) {
+  .dfft-hero canvas { width:50% }
+}
+@media(max-width:720px) {
+  .dfft-hero { display:flex; flex-direction:column-reverse; padding:0 }
+  .dfft-hero>div { width:100%; min-width:0 }
+  .dfft-hero canvas { position:static; width:100%; height:145px; margin:-14px auto 6px; max-width:400px }
+  .dfft-hero h1 { font-size:clamp(34px,11vw,48px) }
+  .dfft-actions a { font-size:14px; padding:9px 12px; gap:7px }
+  .dfft-actions { margin-top:19px; gap:8px }
+}
+@media(max-width:360px) { .dfft-actions a {padding:8px} }
+</style>
+<section class="dfft-hero">
   <div>
-    <p class="eyebrow">D library · Development version</p>
+    <p class="dfft-eyebrow">D library · Development version</p>
     <h1>Fast Fourier<br>transforms <span>in D</span></h1>
     <p>Transform real or complex signals of any positive length using only Phobos. Reuse plans and buffers across calls.</p>
     <p>See how to upgrade from <a href="changelog.html#migrating-from-v030">v0.3.0</a> or <a href="changelog.html#migrating-from-v020">v0.2.0</a>.</p>
-    <div class="actions">
+    <div class="dfft-actions">
       <a href="#get-started">Quick start <svg class="icon"><use href="#i-down"/></svg></a>
       <a href="dfft.html">API reference <svg class="icon"><use href="#i-right"/></svg></a>
     </div>
   </div>
   <canvas aria-hidden="true"></canvas>
 </section>
+<script>
+(() => {
+    // A stack of phase-shifted harmonics, drawn at the display resolution.
+    const canvas = document.querySelector("main .dfft-hero > canvas");
+    function draw() {
+        const dark = document.documentElement.classList.contains("dark");
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width = canvas.clientWidth * devicePixelRatio;
+        const h = canvas.height = canvas.clientHeight * devicePixelRatio;
+        ctx.scale(w / 520, h / 340);
+        for (let i = 0; i < 520; i += 16) {
+            for (let j = 10; j < 340; j += 16) {
+                const opacity = Math.max(0, 1 - ((i-260)/260)**2 - ((j-170)/170)**2);
+                ctx.fillStyle = "rgba(123,123,190," + opacity * .45 + ")";
+                ctx.fillRect(i,j,1.6,1.6);
+            }
+        }
+        const grad = ctx.createLinearGradient(16,0,505,0);
+        grad.addColorStop(0,"rgba(82,72,244,0)");
+        grad.addColorStop(.19,dark ? "#9c87ff" : "#6841ef");
+        grad.addColorStop(.48,dark ? "#827aff" : "#4935ed");
+        grad.addColorStop(.75,"#128eef");
+        grad.addColorStop(.89,"#10bdbd");
+        grad.addColorStop(1,"rgba(16,189,189,0)");
+        ctx.strokeStyle = grad;
+        for (let j = 0; j <= 42; j++) {
+            ctx.beginPath();
+            const t = j / 42;
+            for (let i = 0; i <= 520; i++) {
+                const x = (i-260)/260;
+                const phase = x*9.4 + t*3.3;
+                const envelope = Math.exp(-3*x*x);
+                const value = Math.sin(phase) + .36*Math.sin(phase*1.8 - t*2.6)
+                              + .17*Math.cos(phase*3 + t*2);
+                const y = 168 + (t-.5)*80 + envelope*83*value;
+                ctx.lineTo(i,y);
+            }
+            ctx.globalAlpha = .35 + .55*t;
+            ctx.lineWidth = 1.25;
+            ctx.stroke();
+        }
+    }
+    new ResizeObserver(draw).observe(canvas);
+    new MutationObserver(draw).observe(document.documentElement, {attributeFilter: ["class"]});
+})();
+</script>
