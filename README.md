@@ -2,6 +2,8 @@
 
 dfft computes one-dimensional fast Fourier transforms in D using only Phobos. It supports real and complex signals of any positive length, including prime lengths, provided the data and workspace fit in memory. Choose `float`, `double` or `real` for the precision of each component.
 
+[Documentation](https://jmh530.github.io/dfft/) · [API reference](https://jmh530.github.io/dfft/dfft.html) · [DUB package](https://code.dlang.org/packages/dfft)
+
 This guide covers the development version. [Migrating from v0.3.0?](CHANGELOG.md#migrating-from-v030) · [Migrating from v0.2.0?](CHANGELOG.md#migrating-from-v020)
 
 ## Get started
