@@ -1,4 +1,33 @@
-/// Adapter for external complex FFT kernels.
+/++
+Adapter for external complex FFT kernels.
+
+Use $(LINK2 #BackendPlan,`BackendPlan`) to call a kernel directly.
+Check $(LINK2 #BackendPlan.supports,`supports(n)`) before constructing
+a plan for `n` complex samples.
+
+$(H2 Buffer and ordering options)
+$(TABLE
+    $(TR $(TH Buffers) $(TH Bin order) $(TH Forward) $(TH Inverse))
+    $(TR $(TD Separate) $(TD Natural)
+        $(TD $(LINK2 #BackendPlan.forward,`forward(input, output)`))
+        $(TD $(LINK2 #BackendPlan.inverse,`inverse(input, output)`)))
+    $(TR $(TD In place) $(TD Natural)
+        $(TD $(LINK2 #BackendPlan.forward.2,`forward(buffer)`))
+        $(TD $(LINK2 #BackendPlan.inverse.2,`inverse(buffer)`)))
+    $(TR $(TD In place) $(TD Kernel-specific)
+        $(TD $(LINK2 #BackendPlan.forwardUnordered,`forwardUnordered(buffer)`))
+        $(TD $(LINK2 #BackendPlan.inverseUnordered,`inverseUnordered(buffer)`)))
+)
+
+Forward transforms are unscaled. The adapter divides inverse results
+by the plan length.
+
+Separate buffers must be disjoint. The single-buffer operations in
+natural order require $(LINK2 #BackendPlan.inPlace,`inPlace`).
+The experimental unordered pair requires
+$(LINK2 #BackendPlan.hasUnordered,`hasUnordered`). Keep those bins
+in the same plan's order until the inverse transform.
++/
 module dfft.backend;
 
 import std.complex : Complex;
