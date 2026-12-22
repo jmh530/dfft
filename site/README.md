@@ -4,15 +4,7 @@ Use `ddoc-site` to read the guides alongside the API reference generated from yo
 
 ## Set up the tools
 
-You need DMD, DUB and a local copy of `ddoc-site`. The generator is still in development. These commands assume its checkout is next to `dfft` and that you start in the dfft repository root.
-
-Build the generator once and rebuild it when you update its checkout.
-
-```sh
-cd ../ddoc-site
-dub build --compiler=dmd
-cd ../dfft
-```
+Install DMD and DUB, then run the commands below from the dfft repository root. DUB downloads and builds [ddoc-site](https://code.dlang.org/packages/ddoc-site) on first use.
 
 Use the same Mir sources as the [documentation checks](../CONTRIBUTING.md#check-the-documentation). If you need them, these commands fetch the versions used in CI.
 
@@ -23,20 +15,11 @@ git clone --depth 1 --branch v1.7.4 https://github.com/libmir/mir-core.git build
 
 ## Build the preview
 
-On Windows, run this command in PowerShell.
-
-```powershell
-../ddoc-site/build/ddoc-site.exe build --output build/preview --import build/mir-algorithm/source --import build/mir-core/source
-```
-
-On Linux or macOS, run the following command.
-
 ```sh
-../ddoc-site/build/ddoc-site build --output build/preview \
-  --import build/mir-algorithm/source --import build/mir-core/source
+dub run ddoc-site@0.1.0 -- build --output build/preview --import build/mir-algorithm/source --import build/mir-core/source
 ```
 
-If your Mir checkouts are elsewhere, change the two `--import` paths. To select a particular DMD executable, append `--compiler` followed by its absolute path.
+If your Mir checkouts are elsewhere, change the two `--import` paths. To select a particular DMD executable for API documentation, append `--compiler` followed by its absolute path.
 
 Open `build/preview/index.html`. Press **/**, **Ctrl+K** or **⌘K** to search for a guide or API symbol.
 
