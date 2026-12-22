@@ -157,7 +157,7 @@ int main(string[] args)
         stderr.writeln("Pass the mir-algorithm and mir-core source directories and at least one compiler.");
         return 1;
     }
-    string[] files = ["README.md", "CONTRIBUTING.md", "CHANGELOG.md"];
+    string[] files = ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", buildPath("site", "README.md")];
     foreach (entry; dirEntries("docs", "*.md", SpanMode.depth))
         if (entry.isFile) files ~= entry.name;
     sort(files);
