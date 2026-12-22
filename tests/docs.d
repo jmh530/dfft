@@ -6,7 +6,7 @@ import std.ascii : isAlphaNum, isWhite, toLower;
 import std.file : dirEntries, exists, isFile, mkdirRecurse, readText, SpanMode, write;
 import std.path : buildNormalizedPath, buildPath, dirName;
 import std.process : spawnProcess, wait;
-import std.regex : matchAll;
+import std.regex : matchAll, regex, replaceAll;
 import std.stdio : stderr, stdout, writeln;
 import std.string : format, splitLines, strip;
 
@@ -136,6 +136,41 @@ unittest
     assert("a file.md" in links && "other.md" in links);
 }
 
+private bool checkIntroduction(string path, ref string[string] links)
+{
+    auto ignored = regex(`<!--.*?-->|<style>.*?</style>|<script>.*?</script>`, "s");
+    auto html = readText(path).replaceAll(ignored, "");
+    if (!html.canFind("Development version"))
+    {
+        stderr.writefln("%s: missing development notice", path);
+        return false;
+    }
+
+    string[string] destinations;
+    foreach (link; html.matchAll(`<a\s+[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([^<]+)`))
+        destinations[link[2].strip] = link[1];
+    foreach (label, url; [
+        "Quick start": "#get-started",
+        "API reference": "dfft.html",
+        "v0.3.0": "changelog.html#migrating-from-v030",
+        "v0.2.0": "changelog.html#migrating-from-v020",
+    ])
+    {
+        if (destinations.get(label, "") != url)
+        {
+            stderr.writefln("%s: expected %s to link to %s", path, label, url);
+            return false;
+        }
+        // Check the source headings without requiring a generated site.
+        auto parts = url.findSplit("#");
+        if (!parts[1].length) continue;
+        auto source = parts[0].length ? "CHANGELOG.md" : "README.md";
+        auto target = source ~ "#" ~ parts[2];
+        if (target !in links) links[target] = path;
+    }
+    return true;
+}
+
 private bool checkReference(string path)
 {
     auto html = readText(path);
@@ -157,7 +192,7 @@ int main(string[] args)
         stderr.writeln("Pass the mir-algorithm and mir-core source directories and at least one compiler.");
         return 1;
     }
-    string[] files = ["README.md", "CONTRIBUTING.md", "CHANGELOG.md"];
+    string[] files = ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", buildPath("site", "README.md")];
     foreach (entry; dirEntries("docs", "*.md", SpanMode.depth))
         if (entry.isFile) files ~= entry.name;
     sort(files);
@@ -166,6 +201,7 @@ int main(string[] args)
     string[string] links;
     foreach (file; files)
         if (!readMarkdown(file, readText(file), examples, targets, links)) return 1;
+    if (!checkIntroduction(buildPath("site", "intro.html"), links)) return 1;
     foreach (target, location; links)
         if (target.canFind('#') ? target !in targets : (!exists(target) || !isFile(target)))
         {

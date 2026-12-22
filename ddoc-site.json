@@ -1,0 +1,68 @@
+{
+  "name": "dfft",
+  "repository": "https://github.com/jmh530/dfft",
+  "branch": "master",
+  "home": {
+    "path": "README.md",
+    "title": "Overview",
+    "intro": "site/intro.html",
+    "startAt": "get-started"
+  },
+  "guides": [
+    {
+      "path": "docs/usage.md",
+      "title": "Choosing a transform",
+      "icon": "wave"
+    },
+    {
+      "path": "docs/storage.md",
+      "title": "Storage & allocation",
+      "icon": "layers"
+    },
+    {
+      "path": "docs/errors.md",
+      "title": "Error handling",
+      "icon": "alert"
+    },
+    {
+      "path": "docs/mir.md",
+      "title": "Mir integration",
+      "icon": "box"
+    },
+    {
+      "path": "docs/backends.md",
+      "title": "External backends",
+      "icon": "plug"
+    }
+  ],
+  "api": [
+    {
+      "path": "source/dfft/package.d"
+    },
+    {
+      "path": "source/dfft/mir.d",
+      "hideAliases": true
+    },
+    {
+      "path": "source/dfft/backend.d"
+    }
+  ],
+  "project": [
+    {
+      "path": "CHANGELOG.md",
+      "title": "Changelog",
+      "icon": "history"
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "title": "Contributing",
+      "icon": "branch"
+    },
+    {
+      "path": "site/README.md",
+      "title": "Build the docs",
+      "icon": "terminal",
+      "slug": "preview"
+    }
+  ]
+}

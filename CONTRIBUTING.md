@@ -39,6 +39,8 @@ The unit tests check that initializing caller-owned tables and reusing plans and
 
 ## Check the documentation
 
+To preview the guides and API reference together, [build the local documentation site](site/README.md) with `ddoc-site`. You can run all the checks below without the generator.
+
 Run the [documentation checks](tests/docs.d) from the repository root. The first command tests the Markdown parser. The second checks the documentation using the same Mir source directories and compilers as the Mir suite.
 
 ```sh
@@ -46,7 +48,7 @@ dmd -unittest -run tests/docs.d
 dmd -run tests/docs.d ../mir-algorithm/source ../mir-core/source dmd ldc2
 ```
 
-The runner generates HTML for all three modules under `build/docs/` with warnings treated as errors. It checks links to sections within each generated page and local inline links in the README, changelog, contributing guide and Markdown guides under `docs/`. Use relative paths and plain headings for local links. External URLs are skipped.
+The runner generates HTML for all three modules under `build/docs/` with warnings treated as errors. It checks links to sections within each generated page and local inline links in the README, changelog, contributing guide, site preview instructions and Markdown guides under `docs/`. Use relative paths and plain headings for local links. External URLs are skipped.
 
 Each fenced block marked `d` in these Markdown files must be a complete program. Use at least three backticks or tildes and close the block with the same character repeated at least as many times. Mark fragments that readers cannot run on their own as `text`.
 
