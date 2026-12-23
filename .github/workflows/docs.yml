@@ -39,7 +39,7 @@ jobs:
         run: |
           dmd=$(command -v "$DC")
           "$dmd" --version
-          dub run ddoc-site@0.2.0 --compiler="$dmd" -- build --output build/site \
+          dub run ddoc-site@0.2.1 --compiler="$dmd" -- build --output build/site \
             --import build/mir-algorithm/source --import build/mir-core/source \
             --compiler "$dmd"
           test -s build/site/index.html
