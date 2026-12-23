@@ -16,6 +16,8 @@ For Mir transforms, keep `import dfft;` alongside `import dfft.mir;`. Applicatio
 
 If you list source files explicitly, replace `source/dfft.d`, `source/dfft_mir.d` and `source/dfft_backend.d` with `source/dfft/package.d`, `source/dfft/mir.d` and `source/dfft/backend.d`, respectively. Keep `source/` as the import directory. Native transforms still work with the single file `source/dfft/package.d` and Phobos.
 
+The compiler now rejects calls that discard an `FftStatus`. If you previously called `plan.tryRfftInto(x, bins, scratch)` without checking the result, compare it with `FftStatus.success` before using `bins`, or use `plan.rfftInto(x, bins, scratch)` to throw on failure.
+
 ## 0.3.0 (2026-12-19)
 
 This release replaces the separate power-of-two and general plans with two plans. Choose one based on your data. If you process a stream of real signals, create `FftRealPlan!double(n)` once and reuse it for each frame. Use `FftComplexPlan!double(n)` when you also need complex transforms.
