@@ -1,12 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-23)
+
+This release brings the optional modules into the `dfft` package and adds a compile-time check for discarded status codes. The FFT algorithms are unchanged.
+
+### Highlights
+
+- Browse the [documentation site](https://jmh530.github.io/dfft/) for guides, API reference tables and examples. The site tracks `master`. You can also [build the documentation locally](site/README.md) from a release checkout.
+- Import `dfft.mir` for Mir buffers and results or `dfft.backend` for the low-level backend adapter. Native transforms still need only `import dfft;`.
+- The compiler now catches discarded `FftStatus` values, just as it does for `FftResult`. See [error handling](docs/errors.md) for examples.
 
 ### Migrating from v0.3.0
 
 The optional modules now belong to the `dfft` package. Update imports and qualified names using the table below. The old module names have been removed.
 
-| Use | v0.3.0 | Development version |
+| Use | v0.3.0 | v0.4.0 |
 | --- | --- | --- |
 | Native transforms | `import dfft;` | `import dfft;` |
 | Mir buffers and results | `import dfft_mir;` | `import dfft.mir;` |
@@ -36,7 +44,7 @@ The [usage guide](docs/usage.md) compares the available calls and shows three wa
 
 ### Migrating from v0.2.0
 
-If you're upgrading directly to the development version, follow this guide first, then apply the [module renames for v0.3.0 users](#migrating-from-v030). The examples below use the module names from v0.3.0.
+If you're upgrading directly to v0.4.0, follow this guide first, then check the [module renames and status handling changes](#migrating-from-v030). The examples below use the module names from v0.3.0.
 
 Choose `FftRealPlan!T` for real samples or `FftComplexPlan!T` for complex samples. Both plans select the algorithm from the transform length, including powers of two.
 

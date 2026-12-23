@@ -4,11 +4,13 @@ dfft computes one-dimensional fast Fourier transforms in D using only Phobos. It
 
 [Documentation](https://jmh530.github.io/dfft/) · [API reference](https://jmh530.github.io/dfft/dfft.html) · [DUB package](https://code.dlang.org/packages/dfft)
 
-This guide covers the development version. [Migrating from v0.3.0?](CHANGELOG.md#migrating-from-v030) · [Migrating from v0.2.0?](CHANGELOG.md#migrating-from-v020)
+This guide covers v0.4.0. The documentation site tracks `master`. [Migrating from v0.3.0?](CHANGELOG.md#migrating-from-v030) · [Migrating from v0.2.0?](CHANGELOG.md#migrating-from-v020)
 
 ## Get started
 
-Clone the repository and run the [basic example](examples/basic.d) with DMD.
+To use v0.4.0 in a DUB project, add `"dfft": "~>0.4.0"` to the `dependencies` object in your project's `dub.json`.
+
+To try the development version, clone the repository and run the [basic example](examples/basic.d) with DMD.
 
 ```sh
 git clone https://github.com/jmh530/dfft.git
@@ -16,7 +18,7 @@ cd dfft
 dmd -i -Isource -run examples/basic.d
 ```
 
-To use this checkout next to your DUB project, add `"dfft": {"path": "../dfft"}` to the `dependencies` object in your project's `dub.json`. For the [v0.3.0 release](https://github.com/jmh530/dfft/tree/v0.3.0), use `"dfft": "~>0.3.0"`.
+If you cloned dfft next to your DUB project, use `"dfft": {"path": "../dfft"}` to build against that checkout.
 
 ## Transform a real signal
 
