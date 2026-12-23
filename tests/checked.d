@@ -69,6 +69,9 @@ void main() @safe
     enforce(realPlan.tryIrfftInto(bins, back, null) == FftStatus.insufficientWorkspace);
     static assert(FftStatus.sizeof == 1);
     static assert(FftStatus.init == FftStatus.uninitialized);
+    static assert(!__traits(compiles, { tryRfftInto(x, bins, null); }));
+    static assert(!__traits(compiles, { realPlan.tryRfftInto(x, bins); }));
+    static assert(__traits(compiles, { cast(void) realPlan.tryRfftInto(x, bins); }));
     static assert(__traits(compiles, { if (tryRfftInto(x, bins, null) == FftStatus.success) {} }));
     static assert(!__traits(compiles, { if (tryRfftInto(x, bins, null)) {} }));
     static assert(!__traits(compiles, { if (!realPlan.tryIrfftInto(bins, back, null)) {} }));

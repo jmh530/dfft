@@ -110,7 +110,7 @@ import core.attribute : mustuse;
 
 /// Result of a checked FFT operation. Compare explicitly with
 /// `FftStatus.success`. A status cannot be used as a boolean.
-struct FftStatus
+@mustuse struct FftStatus
 {
     private enum Code : ubyte
     {
