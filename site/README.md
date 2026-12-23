@@ -16,7 +16,7 @@ git clone --depth 1 --branch v1.7.4 https://github.com/libmir/mir-core.git build
 ## Build the preview
 
 ```sh
-dub run ddoc-site@0.1.0 -- build --output build/preview --import build/mir-algorithm/source --import build/mir-core/source
+dub run ddoc-site@0.2.0 -- build --output build/preview --import build/mir-algorithm/source --import build/mir-core/source
 ```
 
 If your Mir checkouts are elsewhere, change the two `--import` paths. To select a particular DMD executable for API documentation, append `--compiler` followed by its absolute path.
