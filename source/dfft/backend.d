@@ -187,7 +187,9 @@ struct BackendPlan(T, Backend)
     in (n && input.length == n && output.length == n)
     in (!overlaps(input, output))
     {
-        kernel.execute!true(input, output);
+        // A kernel may advance a ref slice. Normalize the original extent.
+        auto destination = output;
+        kernel.execute!true(input, destination);
         normalize(output);
     }
 
@@ -205,7 +207,8 @@ struct BackendPlan(T, Backend)
         in (n && buffer.length == n)
         {
             const(Z)[] input = buffer;
-            kernel.execute!true(input, buffer);
+            auto destination = buffer;
+            kernel.execute!true(input, destination);
             normalize(buffer);
         }
     }
@@ -239,7 +242,8 @@ struct BackendPlan(T, Backend)
         auto inverseUnordered(scope Z[] buffer) const
         in (n && buffer.length == n)
         {
-            kernel.unordered!true(buffer);
+            auto destination = buffer;
+            kernel.unordered!true(destination);
             normalize(buffer);
         }
     }

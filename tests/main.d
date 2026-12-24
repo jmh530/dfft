@@ -969,14 +969,15 @@ private void checkButterfly(T)() @safe pure nothrow @nogc
         enum inPlace = true;
         static bool supports(size_t n) @safe pure nothrow @nogc { return n == 2; }
         this(size_t n) @safe pure nothrow @nogc { assert(n == 2); }
-        void execute(bool inverse)(scope const(Z)[] x, scope Z[] y)
+        void execute(bool inverse)(scope const(Z)[] x, scope ref Z[] y)
             const @safe pure nothrow @nogc
         {
             const a = x[0], b = x[1];
             y[0] = a + b;
             y[1] = a - b;
+            y = y[$ .. $];
         }
-        void unordered(bool inverse)(scope Z[] x) const @safe pure nothrow @nogc
+        void unordered(bool inverse)(scope ref Z[] x) const @safe pure nothrow @nogc
         {
             execute!inverse(x, x);
         }
@@ -987,6 +988,8 @@ private void checkButterfly(T)() @safe pure nothrow @nogc
     assert(plan.hasUnordered && plan.fftUnordered(x));
     assert(plan.ifftUnordered(x) && x == saved);
     assert(plan.tryFftInto(x, x, null) == FftStatus.success);
+    Z[2] separate;
+    assert(plan.tryIfftInto(x, separate, null) == FftStatus.success && separate == saved);
     assert(plan.tryIfftInto(x, x, null) == FftStatus.success && x == saved);
     T[2] signal = [1, 3], back;
     Z[2] work;
