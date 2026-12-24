@@ -936,7 +936,8 @@ Returns:
     A prepared plan type using Backend for N complex samples. Construct
     with a supported positive length. Use length, bins and scratchLength
     as for a native plan. Exact input/output aliasing requires inPlace.
-    Real transforms use realBins and realScratchLength. Backend setup
+    Real transforms use the complex kernel even if Backend also defines
+    RealKernel. Query realBins and realScratchLength. Backend setup
     owns its coefficients, so native specifications are unavailable.
 Throws:
     Construction throws FftException for unsupported lengths. Exceptions
@@ -949,15 +950,22 @@ template FftComplexPlan(T, Backend)
 }
 
 /++
-Select an external complex kernel for real transforms at compile time.
+Select an external kernel for real transforms at compile time.
 
 Params:
     T = float, double or real.
-    Backend = Kernel implementing the dfft.backend.BackendPlan contract.
+    Backend = A type defining RealKernel, or a complex kernel implementing
+        the dfft.backend.BackendPlan contract. The type name RealKernel
+        is reserved for this opt-in. RealKernel must provide
+        supports(n), a constructor taking n and const forward and inverse
+        methods returning void. They transform N real samples to or from
+        N / 2 + 1 natural-order complex bins without scaling or changing
+        the input. The inverse ignores imaginary DC and Nyquist components.
 Returns:
     A prepared plan type for N real samples and N / 2 + 1 complex bins.
-    The plan uses a full complex transform in each direction and needs
-    N complex scratch elements for in-place kernels or 2 * N otherwise.
+    A dedicated RealKernel needs N / 2 + 1 complex scratch elements.
+    Otherwise the full complex transform needs N complex scratch elements
+    for in-place kernels or 2 * N for out-of-place kernels.
     Query forwardScratchLength or scratchLength on the plan.
 Throws:
     Construction throws FftException for unsupported lengths. Exceptions
@@ -976,12 +984,36 @@ private struct ExternalPlan(T, Backend, bool realOnly)
     import dfft.backend : BackendPlan;
 
     private alias Z = Complex!T;
-    private alias Adapter = BackendPlan!(T, Backend);
+    private enum dedicated = realOnly && is(Backend.RealKernel);
+    static if (dedicated)
+    {
+        private import std.traits : lvalueOf;
+        private alias Adapter = Backend.RealKernel;
+        private size_t sampleCount;
+        private enum maxLength = size_t.max / Z.sizeof;
+
+        // Check the same named slices used at execution, including ref overloads.
+        static assert(is(typeof(lvalueOf!(const Adapter).forward(
+            lvalueOf!(const(T)[]), lvalueOf!(Z[]))) == void),
+            "RealKernel.forward must return void and handle backend errors");
+        static assert(is(typeof(lvalueOf!(const Adapter).inverse(
+            lvalueOf!(const(Z)[]), lvalueOf!(T[]))) == void),
+            "RealKernel.inverse must return void and handle backend errors");
+    }
+    else
+    {
+        private alias Adapter = BackendPlan!(T, Backend);
+        private enum buffers = Adapter.inPlace ? 1 : 2;
+        private enum maxLength = size_t.max / Z.sizeof / buffers;
+    }
     private Adapter adapter;
     @disable this();
 
-    private enum buffers = Adapter.inPlace ? 1 : 2;
-    private enum maxLength = size_t.max / Z.sizeof / buffers;
+    private static size_t realWorkspace(size_t n) @safe pure nothrow @nogc
+    {
+        static if (dedicated) return n ? n / 2 + 1 : 0;
+        else return n * buffers;
+    }
 
     /++
     Check whether a transform length is supported without allocating a plan.
@@ -993,7 +1025,7 @@ private struct ExternalPlan(T, Backend, bool realOnly)
     +/
     static bool supports(size_t n) @safe pure nothrow @nogc
     {
-        return n <= maxLength && Adapter.supports(n);
+        return n > 0 && n <= maxLength && Adapter.supports(n);
     }
 
     /++
@@ -1015,14 +1047,21 @@ private struct ExternalPlan(T, Backend, bool realOnly)
     // and disable both copying and assignment.
     private this(size_t n, out FftStatus status)
     {
-        if (n > maxLength)
+        bool accepted;
+        static if (dedicated)
+        {
+            accepted = supports(n);
+            sampleCount = accepted ? n : 0;
+            if (accepted) adapter = Adapter(n);
+            else adapter = Adapter.init;
+        }
+        else if (n > maxLength)
         {
             adapter = Adapter.init;
             status = FftStatus.unsupportedLength;
             return;
         }
-        bool accepted;
-        adapter = Adapter(n, accepted);
+        else adapter = Adapter(n, accepted);
         status = accepted ? FftStatus.success : FftStatus.unsupportedLength;
     }
 
@@ -1045,7 +1084,11 @@ private struct ExternalPlan(T, Backend, bool realOnly)
     }
 
     /// Returns: Sample count or zero for a default plan.
-    @property size_t length() const @safe pure nothrow @nogc { return adapter.length; }
+    @property size_t length() const @safe pure nothrow @nogc
+    {
+        static if (dedicated) return sampleCount;
+        else return adapter.length;
+    }
 
     /// Returns: Full complex or nonnegative real bin count, zero for a default plan.
     @property size_t bins() const @safe pure nothrow @nogc
@@ -1056,7 +1099,7 @@ private struct ExternalPlan(T, Backend, bool realOnly)
     /// Returns: Complex scratch elements required for either direction.
     @property size_t scratchLength() const @safe pure nothrow @nogc
     {
-        return realOnly ? length * buffers : 0;
+        return realOnly ? realWorkspace(length) : 0;
     }
 
     /// Returns: Complex scratch elements required for the forward transform.
@@ -1077,7 +1120,7 @@ private struct ExternalPlan(T, Backend, bool realOnly)
         /// Returns: Complex scratch elements required for either real transform.
         @property size_t realScratchLength() const @safe pure nothrow @nogc
         {
-            return length * buffers;
+            return realWorkspace(length);
         }
 
         /// Returns: Whether the plan offers matched unordered transforms.
@@ -1135,19 +1178,32 @@ private struct ExternalPlan(T, Backend, bool realOnly)
         return FftStatus.success;
     }
 
+    // Stage both directions so a kernel exception leaves output untouched.
+    // Give the kernel a copy of the slice descriptor. A ref parameter can
+    // advance the slice without changing which elements we copy back.
     private void forwardReal(scope const(T)[] input, scope Z[] output, scope Z[] work) const
     {
-        auto x = work[0 .. length];
-        foreach (i, v; input) x[i] = Z(v, 0);
-        static if (Adapter.inPlace)
+        static if (dedicated)
         {
-            adapter.forward(x);
-            output[] = x[0 .. output.length];
+            auto spectrum = work[0 .. bins];
+            auto destination = spectrum;
+            adapter.forward(input, destination);
+            output[] = spectrum[];
         }
         else
         {
-            auto y = work[length .. 2 * length];
-            adapter.forward(x, y);
+            auto x = work[0 .. length];
+            foreach (i, v; input) x[i] = Z(v, 0);
+            static if (Adapter.inPlace)
+            {
+                adapter.forward(x);
+                auto y = x;
+            }
+            else
+            {
+                auto y = work[length .. 2 * length];
+                adapter.forward(x, y);
+            }
             output[] = y[0 .. output.length];
         }
         output[0].im = 0;
@@ -1156,22 +1212,35 @@ private struct ExternalPlan(T, Backend, bool realOnly)
 
     private void inverseReal(scope const(Z)[] input, scope T[] output, scope Z[] work) const
     {
-        auto x = work[0 .. length];
-        x[0 .. input.length] = input[];
-        x[0].im = 0;
-        if (length % 2 == 0) x[length / 2].im = 0;
-        foreach (i; input.length .. length) x[i] = conj(x[length-i]);
-        static if (Adapter.inPlace)
+        static if (dedicated)
         {
-            adapter.inverse(x);
-            auto y = x;
+            // The bin buffer holds at least N scalars, including for odd N.
+            static assert(Z.sizeof == 2 * T.sizeof && Z.alignof == T.alignof);
+            auto samples = (cast(T[]) work[0 .. bins])[0 .. length];
+            auto destination = samples;
+            adapter.inverse(input, destination);
+            const scale = T(1) / cast(T) length;
+            foreach (i, v; samples) output[i] = v * scale;
         }
         else
         {
-            auto y = work[length .. 2 * length];
-            adapter.inverse(x, y);
+            auto x = work[0 .. length];
+            x[0 .. input.length] = input[];
+            x[0].im = 0;
+            if (length % 2 == 0) x[length / 2].im = 0;
+            foreach (i; input.length .. length) x[i] = conj(x[length-i]);
+            static if (Adapter.inPlace)
+            {
+                adapter.inverse(x);
+                auto y = x;
+            }
+            else
+            {
+                auto y = work[length .. 2 * length];
+                adapter.inverse(x, y);
+            }
+            foreach (i, z; y) output[i] = z.re;
         }
-        foreach (i, z; y) output[i] = z.re;
     }
 }
 
@@ -2220,7 +2289,7 @@ private FftStatus preparedFixedInto(alias execute, T, size_t N, P, I, O)(
     if (!plan.length) return FftStatus.invalidPlan;
     if (plan.length != N) return FftStatus.lengthMismatch;
     static if (externalPlan!(P, T))
-        enum count = is(I == O) ? 0 : N * P.buffers;
+        enum count = is(I == O) ? 0 : P.realWorkspace(N);
     else
     {
         enum spec = P.requirements(N);

@@ -894,6 +894,14 @@ private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
     }
     static assert(!__traits(compiles, BackendPlan!(double, RefStatus).sizeof));
 
+    static struct UncheckedReal
+    {
+        alias RealKernel = UncheckedReal;
+        void forward(scope const(double)[] x, scope Sample[] y) const {}
+        int inverse(scope const(Sample)[] x, scope double[] y) const { return -1; }
+    }
+    static assert(!__traits(compiles, FftRealPlan!(double, UncheckedReal).sizeof));
+
     static struct Checked
     {
         enum inPlace = true;
@@ -959,6 +967,82 @@ private void checkOneOff(T, size_t n)() @safe pure nothrow @nogc
     assert(realPlan.irfft!2(bins) == signal);
     assert(complexPlan.irfft(bins) == signal[]);
     assert(realPlan.irfft(realPlan.rfft(signal[])) == signal[]);
+}
+
+private void checkRealKernel(T)() @safe pure nothrow @nogc
+{
+    alias Z = Complex!T;
+    static struct FourPoint
+    {
+        @disable this(this);
+        @disable void opAssign(FourPoint);
+        static bool supports(size_t n) @safe pure nothrow @nogc { return n == 4; }
+        this(size_t n) @safe pure nothrow @nogc { assert(n == 4); }
+
+        // Consume both output slices by ref. The plan must still use the
+        // entire original buffer when copying or normalizing the result.
+        void forward(scope const(T)[] x, scope ref Z[] y) const @safe pure nothrow @nogc
+        {
+            assert(y.length == 3);
+            y[0] = Z(x[0] + x[1] + x[2] + x[3], 99);
+            y[1] = Z(x[0] - x[2], x[3] - x[1]);
+            y[2] = Z(x[0] - x[1] + x[2] - x[3], 99);
+            y = y[$ .. $];
+        }
+
+        void inverse(scope const(Z)[] y, scope ref T[] x) const @safe pure nothrow @nogc
+        {
+            assert(x.length == 4);
+            x[0] = y[0].re + y[2].re + 2 * y[1].re;
+            x[1] = y[0].re - y[2].re - 2 * y[1].im;
+            x[2] = y[0].re + y[2].re - 2 * y[1].re;
+            x[3] = y[0].re - y[2].re + 2 * y[1].im;
+            x = x[$ .. $];
+        }
+    }
+    // The complex kernel supports only two samples and must never be
+    // constructed when selecting the four-sample real kernel.
+    static struct Backend
+    {
+        alias RealKernel = FourPoint;
+        enum inPlace = false;
+        static bool supports(size_t n) @safe pure nothrow @nogc { return n == 2; }
+        this(size_t n) @safe pure nothrow @nogc { assert(n == 2); }
+        void execute(bool inverse)(scope const(Z)[] x, scope Z[] y) const @safe pure nothrow @nogc
+        {
+            y[0] = x[0] + x[1];
+            y[1] = x[0] - x[1];
+        }
+    }
+    alias Plan = FftRealPlan!(T, Backend);
+    alias ComplexPlan = FftComplexPlan!(T, Backend);
+    assert(ComplexPlan.supports(2) && !ComplexPlan.supports(4));
+    assert(!Plan.init.scratchLength && !Plan.supports(0));
+    assert(Plan.tryCreate(2).status == FftStatus.unsupportedLength);
+    auto created = Plan.tryCreate(4);
+    assert(created.status == FftStatus.success);
+    ref plan = created.value;
+    assert(plan.length == 4 && plan.bins == 3);
+    assert(plan.forwardScratchLength == 3 && plan.scratchLength == 3);
+    T[4] input = [1, 2, 3, 4], back;
+    Z[3] bins, work;
+    assert(plan.tryRfftInto(input, bins, work) == FftStatus.success);
+    assert(bins == [Z(10, 0), Z(-2, 2), Z(-2, 0)]);
+    auto fixed = plan.tryRfft(input);
+    assert(fixed.status == FftStatus.success && fixed.value == bins);
+    auto restored = plan.tryIrfft!4(fixed.value);
+    assert(restored.status == FftStatus.success && restored.value == input);
+    bins[0].im = bins[2].im = 42;
+    auto saved = bins;
+    assert(plan.tryIrfftInto(bins, back, work) == FftStatus.success);
+    assert(back == input && bins == saved);
+}
+
+@safe pure nothrow @nogc unittest
+{
+    checkRealKernel!float();
+    checkRealKernel!double();
+    checkRealKernel!real();
 }
 
 private void checkButterfly(T)() @safe pure nothrow @nogc

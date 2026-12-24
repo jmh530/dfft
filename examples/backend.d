@@ -5,6 +5,8 @@ import std.math : PI, abs, cos, sin;
 
 private struct Direct
 {
+    // Both plans can use this type. RealKernel may also name a separate type.
+    alias RealKernel = Direct;
     enum inPlace = false;
     private size_t length;
 
@@ -18,8 +20,21 @@ private struct Direct
         length = n;
     }
 
-    // Both sums are unscaled. The plan divides the inverse by length.
+    // All sums are unscaled. The plan divides the inverse by length.
     void execute(bool inverse)(scope const(Sample)[] input, scope Sample[] output)
+        const @safe pure nothrow @nogc
+    {
+        transform!inverse(input, output);
+    }
+
+    // For real input, the plan supplies only the nonnegative output bins.
+    void forward(scope const(double)[] input, scope Sample[] output)
+        const @safe pure nothrow @nogc
+    {
+        transform!false(input, output);
+    }
+
+    private void transform(bool inverse, T)(scope const(T)[] input, scope Sample[] output)
         const @safe pure nothrow @nogc
     {
         foreach (k, ref bin; output)
@@ -30,6 +45,23 @@ private struct Direct
                 const angle = (inverse ? 2.0 : -2.0) * PI * ((i * k) % length) / length;
                 bin += value * Sample(cos(angle), sin(angle));
             }
+        }
+    }
+
+    void inverse(scope const(Sample)[] input, scope double[] output)
+        const @safe pure nothrow @nogc
+    {
+        foreach (i, ref value; output)
+        {
+            value = input[0].re;
+            // Each positive frequency and its conjugate contribute twice the real part.
+            foreach (k; 1 .. (length + 1) / 2)
+            {
+                const angle = 2.0 * PI * ((i * k) % length) / length;
+                value += 2 * (input[k].re * cos(angle) - input[k].im * sin(angle));
+            }
+            if (length % 2 == 0)
+                value += i % 2 ? -input[$-1].re : input[$-1].re;
         }
     }
 }
@@ -50,6 +82,8 @@ void main() @safe
         foreach (i, z; back) assert(abs(z - input[i]) < 1e-12);
 
         auto realPlan = FftRealPlan!(double, Direct)(n);
+        assert(realPlan.scratchLength == realPlan.bins);
+        assert(plan.realScratchLength == 2 * n);
         auto signal = new double[n];
         foreach (i, ref v; signal) v = 1.0 + i;
         auto half = new Sample[realPlan.bins];
@@ -57,6 +91,8 @@ void main() @safe
         realPlan.rfftInto(signal, half, work);
         auto reference = rfft(signal);
         foreach (i, z; half) assert(abs(z - reference[i]) < 1e-12);
+        half[0].im = 42;
+        if (n % 2 == 0) half[$-1].im = 42;
         auto restored = new double[n];
         realPlan.irfftInto(half, restored, work);
         foreach (i, v; restored) assert(abs(v - signal[i]) < 1e-12);
