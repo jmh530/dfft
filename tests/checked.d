@@ -36,10 +36,44 @@ private void checkExternal() @safe
     enforce(a == saved);
 }
 
+private void checkRealFailure() @safe
+{
+    static struct Failing
+    {
+        alias RealKernel = Failing;
+        static bool supports(size_t n) @safe pure nothrow @nogc { return n == 5; }
+        this(size_t n) @safe { enforce(n == 5); }
+        void forward(scope const(double)[] input, scope Sample[] output) const @safe
+        {
+            output[] = Sample(99, 0);
+            throw new Exception("forward");
+        }
+        void inverse(scope const(Sample)[] input, scope double[] output) const @safe
+        {
+            output[] = 99;
+            throw new Exception("inverse");
+        }
+    }
+    auto plan = FftRealPlan!(double, Failing)(5);
+    double[5] x = [1, 2, 3, 4, 5];
+    Sample[3] bins = Sample(7, 2), work;
+    auto saved = bins;
+    enforce(plan.tryRfftInto(x, bins, work[1 .. $]) == FftStatus.insufficientWorkspace);
+    enforce(plan.tryIrfftInto(bins, x, work[1 .. $]) == FftStatus.insufficientWorkspace);
+    enforce(plan.tryRfftInto(x, bins, bins) == FftStatus.overlap);
+    enforce(plan.tryIrfftInto(bins, x, bins) == FftStatus.overlap);
+    try { cast(void) plan.tryRfftInto(x, bins, work); enforce(false); }
+    catch (Exception e) { enforce(e.msg == "forward"); }
+    try { cast(void) plan.tryIrfftInto(bins, x, work); enforce(false); }
+    catch (Exception e) { enforce(e.msg == "inverse"); }
+    enforce(bins == saved && x == [1.0, 2, 3, 4, 5]);
+}
+
 // Run with contracts disabled so that failure checks cannot depend on assertions.
 void main() @safe
 {
     checkExternal();
+    checkRealFailure();
     auto realPlan = FftRealPlan!double(7);
     auto complexPlan = FftComplexPlan!double(7);
     double[7] x = [1, 2, 3, 4, 5, 6, 7];

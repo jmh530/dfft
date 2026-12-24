@@ -30,7 +30,7 @@ The table uses real samples `x`. Follow a link for a working example.
 | [Control storage during setup too](storage.md) | `spec.tryRfftInto(tables, x, bins, scratch)` | You initialize and retain the coefficient tables. |
 | [Use a Phobos allocator](errors.md#check-a-custom-allocation) | `makeRfft(allocator, x)` | Dispose of the result with the same allocator. |
 | [Share a result by reference counting](mir.md) | `rcRfft(x)` | The result is a Mir `RCArray`. |
-| [Use another FFT library](../examples/backend.d) | `FftRealPlan!(double, Kernel)(n)` | Your kernel supplies the complex FFT. The plan still offers real transforms. |
+| [Use another FFT library](../examples/backend.d) | `FftRealPlan!(double, Kernel)(n)` | Supply a dedicated real kernel or reuse a complex kernel for real transforms. |
 
 ## Choose a precision
 

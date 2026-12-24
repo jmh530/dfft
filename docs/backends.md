@@ -4,16 +4,17 @@
 
 Both `FftRealPlan` and `FftComplexPlan` support external FFT implementations that return bins in natural frequency order. Your application supplies the kernel and links any libraries it uses. The optional [unordered operations](usage.md#experimental-unordered-transforms) remain experimental.
 
-Select a complex kernel with the second template argument of either plan. The [runnable example](../examples/backend.d) implements a small direct DFT and compares it with the native FFT. With its `Direct` kernel, `FftComplexPlan!(double, Direct)(8)` and `FftRealPlan!(double, Direct)(8)` support the same prepared calls as native plans. Multiple kernel types can coexist. One-off transforms and plans without a backend argument always use the native algorithms.
+Select a backend with the second template argument of either plan. The [runnable example](../examples/backend.d) compares a small direct DFT with the native FFT. Its `FftComplexPlan!(double, Direct)(8)` uses the complex kernel. Its `FftRealPlan!(double, Direct)(8)` uses a [dedicated real kernel](#dedicated-real-kernels) that computes only the nonnegative bins. One-off transforms and plans without a backend argument always use the native algorithms.
 
 Use `Plan.supports(n)` before construction or check `Plan.tryCreate(n).status`. Check `Plan.inPlace` on complex plans before reusing the same input and output. An out-of-place kernel rejects identical buffers with `FftStatus.overlap`. Partial overlap is always invalid. The checks run in release builds.
 
 | Prepared transform | Caller scratch in complex elements |
 | --- | --- |
 | External complex FFT or inverse | Zero. The kernel manages its own internal storage. |
-| Real FFT or inverse through either external plan | N for an in-place kernel, otherwise 2 × N |
+| Real FFT or inverse through `FftRealPlan` with a dedicated real kernel | N / 2 + 1 |
+| Real FFT or inverse through a complex kernel | N for an in-place kernel, otherwise 2 × N |
 
-The real adapter uses a full-length complex transform and returns the same half spectrum as the native real plan. Query `scratchLength` on a real plan or `realScratchLength` on a complex plan. External backends manage their own coefficients. Only native plans expose `requirements` and `spec` or let you supply tables through `prepareFft`.
+Query `scratchLength` on a real plan or `realScratchLength` on a complex plan. External backends manage their own coefficients. Only native plans expose `requirements` and `spec` or let you supply tables through `prepareFft`.
 
 ## Implement a kernel
 
@@ -58,16 +59,31 @@ void main() @safe
 
 Choose a kernel that supports the plan's scalar type. For `real`, verify that the external library's precision, storage size and alignment match the D type before passing buffers across a language boundary.
 
-Provide a type with the following members for `Z = Complex!T`.
+For a complex kernel, provide a type with the following members for `Z = Complex!T`.
 
 - `static bool supports(size_t n) @safe pure nothrow @nogc` and a constructor taking a supported positive length.
 - `enum inPlace` indicating whether the kernel accepts identical input and output.
 - `void execute(bool inverse)(scope const(Z)[] input, scope Z[] output) const`. Compute unscaled sums in natural order with a negative exponent for forward and a positive exponent for inverse. Preserve disjoint input. The adapter applies inverse scaling once.
 - Optionally, `void unordered(bool inverse)(scope Z[] buffer) const` for a matched pair of unscaled transforms in a private bin order.
 
+### Dedicated real kernels
+
+The type name `RealKernel` is reserved inside a backend. Defining a nested type or alias with that name automatically selects it for `FftRealPlan`. For example, `alias RealKernel = MyRealKernel;` selects a separate implementation. The alias can also name the backend itself. A backend used only with `FftRealPlan` can omit the complex operations.
+
+The real plan constructs only `RealKernel` and uses its `supports(n)` to check lengths. If it rejects a length, the plan reports `FftStatus.unsupportedLength`. Without the alias, the real plan uses a full-length complex transform. Real transforms on `FftComplexPlan` always use the complex kernel.
+
+Provide the same `supports` signature and length constructor as for a complex kernel, plus these two methods for `Z = Complex!T`.
+
+| Method | Input | Unscaled output |
+| --- | --- | --- |
+| `void forward(scope const(T)[] input, scope Z[] output) const` | N real samples | N / 2 + 1 bins in natural order |
+| `void inverse(scope const(Z)[] input, scope T[] output) const` | N / 2 + 1 bins | N real samples |
+
+Preserve the input in both directions. The plan clears the imaginary part of DC and, for even N, the Nyquist bin after the forward call. The inverse kernel must ignore those imaginary parts. For odd N, the last bin can be complex. The plan divides the inverse output by N.
+
 ### Error handling
 
-The kernel borrows both length-N slices only for the duration of the call. Returning normally means the transform succeeded. Check foreign status codes inside the kernel and throw on failure. dfft rejects non-void execution methods at compile time. A `try` call reports dfft validation failures before execution. Backend exceptions propagate. For complex transforms, the kernel may have partially overwritten the caller's destination. For real transforms, it writes to scratch. The adapter copies the result to the destination only after the kernel succeeds.
+The kernel borrows its input and output slices only for the duration of the call. Returning normally means the transform succeeded. Check foreign status codes inside the kernel and throw on failure. dfft rejects non-void execution methods at compile time. A `try` call reports dfft validation failures before execution. Backend exceptions propagate. For complex transforms, the kernel may have partially overwritten the caller's destination. For real transforms, it writes to scratch. The adapter copies the result to the destination only after the kernel succeeds.
 
 ### Storage and ownership
 
